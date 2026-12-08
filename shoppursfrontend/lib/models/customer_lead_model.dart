@@ -99,7 +99,10 @@ class CustomerLead {
   String get displayName => custldName.isNotEmpty ? custldName : 'Unknown';
   String get displayShopName => custldShopName.isNotEmpty ? custldShopName : 'No Shop Name';
   String get fullAddress => [custldAddress, custldCity, custldState].where((s) => s != null && s.isNotEmpty).join(', ');
-  bool get isActive => custldDelStatus.toLowerCase() == 'active';
+  bool get isActive {
+    final status = custldDelStatus.toLowerCase();
+    return status == 'active' || status == 'n' || status == '0' || status.isEmpty;
+  }
 }
 
 class CustomerLeadPagination {

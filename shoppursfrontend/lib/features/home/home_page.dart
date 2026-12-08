@@ -8,7 +8,6 @@ import '../../models/address_model.dart';
 import '../../services/product_service.dart';
 import '../../services/cart_service.dart';
 import '../../services/settings_service.dart';
-import '../../services/retailer_service.dart';
 import 'dart:async';
 import 'package:geolocator/geolocator.dart';
 import 'package:geocoding/geocoding.dart';
@@ -17,14 +16,13 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import '../../services/brand_service.dart';
 import 'package:smooth_page_indicator/smooth_page_indicator.dart';
 import '../../services/advertising_service.dart';
-import '../../widgets/barcode_scanner_widget.dart';
+import '../../services/store_catalog_service.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../config/api_config.dart';
 import '../../widgets/common_bottom_navbar.dart';
-import '../../services/notification_service.dart';
-import 'package:flutter/services.dart';
+import '../../utils/app_utils.dart';
 import '../../widgets/qr_barcode_scanner_page.dart';
 
 class HomePage extends StatefulWidget {
@@ -43,7 +41,7 @@ class _HomePageState extends State<HomePage> {
   final BrandService _brandService = BrandService();
   final AdvertisingService _advertisingService = AdvertisingService();
   final SettingsService _settingsService = SettingsService();
-  final RetailerService _retailerService = RetailerService();
+  final StoreCatalogService _storeCatalogService = StoreCatalogService();
   final TextEditingController _searchController = TextEditingController();
   final PageController _pageController = PageController();
   Timer? _debounce;
@@ -66,20 +64,18 @@ class _HomePageState extends State<HomePage> {
   Address? _defaultAddress;
   User? _user;
   bool _isLoading = true;
-  bool _isAddressLoading = true;
   String? _error;
-  String? _addressError;
   bool _isLoadingLocation = false;
   String? _locationError;
   String _appName = 'SHOPPURS APP'; // Default name until loaded
-  String? _selectedRetailerPhone;
+  String _storeTagline = 'shop purchases made easy';
+  String _deliveringTime = '12 Hrs';
   
   // DWR related variables
   Map<String, dynamic>? _dwrData;
   bool _isDwrLoading = false;
   Timer? _dwrTimer;
   List<Map<String, dynamic>> _stations = [];
-  bool _isStationsLoading = false;
 
   @override
   void initState() {
@@ -90,6 +86,7 @@ class _HomePageState extends State<HomePage> {
     _loadBrands();
     _loadAdvertising();
     _loadAppName();
+    _loadStoreDetails();
     _searchController.addListener(_onSearchChanged);
     _startAutoPlay();
   }
@@ -183,21 +180,13 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _loadDefaultAddress() async {
-    setState(() {
-      _isAddressLoading = true;
-      _addressError = null;
-    });
     try {
       final address = await _addressService.getDefaultAddress();
       setState(() {
         _defaultAddress = address;
-        _isAddressLoading = false;
       });
-    } catch (e) {
-      setState(() {
-        _addressError = e.toString();
-        _isAddressLoading = false;
-      });
+    } catch (_) {
+      // Address is optional on the home header fallback.
     }
   }
 
@@ -208,9 +197,7 @@ class _HomePageState extends State<HomePage> {
         _user = user;
       });
       
-      // Load retailer phone for employees
       if (user?.role.toLowerCase() == 'employee') {
-        _loadSelectedRetailerPhone();
         _loadTodayDwr();
         // Setup periodic DWR refresh
         _dwrTimer?.cancel();
@@ -226,19 +213,6 @@ class _HomePageState extends State<HomePage> {
       }
     } catch (e) {
       // Handle error silently
-    }
-  }
-
-  Future<void> _loadSelectedRetailerPhone() async {
-    try {
-      final phone = await _retailerService.getSelectedRetailerPhone();
-      if (mounted) {
-        setState(() {
-          _selectedRetailerPhone = phone;
-        });
-      }
-    } catch (e) {
-      print('Error loading retailer phone: $e');
     }
   }
 
@@ -273,7 +247,7 @@ class _HomePageState extends State<HomePage> {
         throw Exception('Failed to load DWR data');
       }
     } catch (e) {
-      print('Error loading DWR: $e');
+      debugPrint('Error loading DWR: $e');
       if (mounted) {
         setState(() {
           _isDwrLoading = false;
@@ -284,52 +258,6 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _startDay() async {
     _showStartDayDialog();
-  }
-
-  Future<void> _loadStations() async {
-    setState(() {
-      _isStationsLoading = true;
-    });
-    
-    try {
-      final token = await _authService.getToken();
-      if (token == null) throw Exception('No authentication token found');
-      
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/employee/sta-master'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      );
-      
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true) {
-          setState(() {
-            _stations = List<Map<String, dynamic>>.from(data['data']);
-            _isStationsLoading = false;
-          });
-        } else {
-          throw Exception(data['message'] ?? 'Failed to load stations');
-        }
-      } else {
-        throw Exception('Failed to load stations');
-      }
-    } catch (e) {
-      print('Error loading stations: $e');
-      if (mounted) {
-        setState(() {
-          _isStationsLoading = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading stations: ${e.toString()}'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    }
   }
 
   Future<void> _loadStationsForDialog() async {
@@ -360,7 +288,7 @@ class _HomePageState extends State<HomePage> {
         throw Exception('Failed to load stations');
       }
     } catch (e) {
-      print('Error loading stations for dialog: $e');
+      debugPrint('Error loading stations for dialog: $e');
       rethrow; // Re-throw to handle in the dialog
     }
   }
@@ -384,6 +312,7 @@ class _HomePageState extends State<HomePage> {
       }
     }
     
+    if (!mounted) return;
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -564,6 +493,7 @@ class _HomePageState extends State<HomePage> {
       
       if (data['success'] == true) {
         // Close the station selection dialog
+        if (!dialogContext.mounted) return;
         Navigator.of(dialogContext).pop();
         
         // Show success dialog
@@ -581,7 +511,9 @@ class _HomePageState extends State<HomePage> {
         );
       }
       // Close dialog on error
+      if (!dialogContext.mounted) return;
       if (Navigator.of(dialogContext).canPop()) {
+        if (!dialogContext.mounted) return;
         Navigator.of(dialogContext).pop();
       }
     }
@@ -620,7 +552,7 @@ class _HomePageState extends State<HomePage> {
 
       return '${position.longitude},${position.latitude}';
     } catch (e) {
-      print('Error getting location: $e');
+      debugPrint('Error getting location: $e');
       // Return a default location or rethrow the error
       throw Exception('Failed to get current location: ${e.toString()}');
     }
@@ -687,10 +619,10 @@ class _HomePageState extends State<HomePage> {
       // Check if DWR_END_LOC exists and DWR_SUBMIT date is today
       final dwrEndLoc = data['DWR_END_LOC'];
       final dwrSubmit = data['DWR_SUBMIT'];
-      final todayDate = _dwrData!['today_date'];
       
       if (dwrEndLoc != null && dwrSubmit != null) {
-        final submitDate = DateTime.parse(dwrSubmit).toLocal();
+        final submitDate = DateTime.tryParse(dwrSubmit.toString())?.toLocal();
+        if (submitDate == null) return hasStartedDay ? 'End Your Day' : 'Start Your Day';
         final today = DateTime.now();
         
         if (submitDate.year == today.year &&
@@ -714,7 +646,8 @@ class _HomePageState extends State<HomePage> {
       final dwrSubmit = data['DWR_SUBMIT'];
       
       if (dwrEndLoc != null && dwrSubmit != null) {
-        final submitDate = DateTime.parse(dwrSubmit).toLocal();
+        final submitDate = DateTime.tryParse(dwrSubmit.toString())?.toLocal();
+        if (submitDate == null) return false;
         final today = DateTime.now();
         
         if (submitDate.year == today.year &&
@@ -751,6 +684,7 @@ class _HomePageState extends State<HomePage> {
       }
     }
     
+    if (!mounted) return;
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -876,7 +810,7 @@ class _HomePageState extends State<HomePage> {
                     const SizedBox(height: 8),
                     TextFormField(
                       controller: expensesController,
-                      keyboardType: TextInputType.numberWithOptions(decimal: true),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       decoration: InputDecoration(
                         hintText: 'Enter expenses amount',
                         prefixText: '₹ ',
@@ -1015,6 +949,7 @@ class _HomePageState extends State<HomePage> {
       
       if (data['success'] == true) {
         // Close the form dialog
+        if (!dialogContext.mounted) return;
         Navigator.of(dialogContext).pop();
         
         // Show success dialog
@@ -1032,7 +967,9 @@ class _HomePageState extends State<HomePage> {
         );
       }
       // Close dialog on error
+      if (!dialogContext.mounted) return;
       if (Navigator.of(dialogContext).canPop()) {
+        if (!dialogContext.mounted) return;
         Navigator.of(dialogContext).pop();
       }
     }
@@ -1104,11 +1041,18 @@ class _HomePageState extends State<HomePage> {
       final cartData = await _cartService.getCartCount();
       if (mounted) {
         setState(() {
-          _cartCount = cartData['totalItems'] ?? 0;
+          // Badge = total product quantity in cart (hide when empty)
+          final qty = parseCount(cartData['totalQuantity']);
+          _cartCount = qty > 0 ? qty : 0;
         });
       }
     } catch (e) {
-      print('Error fetching cart count: $e');
+      debugPrint('Error fetching cart count: $e');
+      if (mounted) {
+        setState(() {
+          _cartCount = 0;
+        });
+      }
     }
   }
 
@@ -1162,197 +1106,22 @@ class _HomePageState extends State<HomePage> {
       });
     } catch (e) {
       // Keep default name if error occurs
-      print('Error loading app name: $e');
+      debugPrint('Error loading app name: $e');
     }
   }
 
-  void _showAdminOptions() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) => Container(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              'Admin Options',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF9B1B1B),
-              ),
-            ),
-            const SizedBox(height: 24),
-            _buildAdminOption(
-              icon: Icons.add_shopping_cart,
-              title: 'Add Products',
-              subtitle: 'Add new products to inventory',
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.pushNamed(context, '/add-product');
-              },
-            ),
-            const SizedBox(height: 16),
-            _buildAdminOption(
-              icon: Icons.people_outline,
-              title: 'Manage Users',
-              subtitle: 'View and manage user accounts',
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.pushNamed(context, '/manage-users');
-              },
-            ),
-            const SizedBox(height: 16),
-            _buildAdminOption(
-              icon: Icons.pending_actions,
-              title: 'View Pending Orders',
-              subtitle: 'Review orders awaiting processing',
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.pushNamed(context, '/orders');
-              },
-            ),
-            const SizedBox(height: 16),
-            _buildAdminOption(
-              icon: Icons.category_outlined,
-              title: 'Category Management',
-              subtitle: 'Manage product categories',
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.pushNamed(context, '/category-management');
-              },
-            ),
-            const SizedBox(height: 24),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAdminOption({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.grey.shade50,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.grey.shade200),
-        ),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF9B1B1B).withOpacity(0.1),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(
-                icon,
-                color: const Color(0xFF9B1B1B),
-                size: 24,
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 16,
-                      color: Colors.black87,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: TextStyle(
-                      color: Colors.grey.shade600,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Icon(
-              Icons.arrow_forward_ios,
-              color: Colors.grey,
-              size: 16,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _checkLocationPermission() async {
-    final status = await Permission.location.status;
-    if (status.isDenied) {
-      _showLocationPermissionDialog();
-    }
-  }
-
-  void _showLocationPermissionDialog() {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (BuildContext context) {
-        return AlertDialog(
-          title: const Text('Location Permission Required'),
-          content: const Text(
-            'We need your location to provide better service and show nearby stores. '
-            'Please grant location permission.',
-          ),
-          actions: <Widget>[
-            TextButton(
-              child: const Text('Not Now'),
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF9B1B1B),
-              ),
-              child: const Text(
-                'Grant Permission',
-                style: TextStyle(color: Colors.white),
-              ),
-              onPressed: () {
-                Navigator.of(context).pop();
-                _requestLocationPermission();
-              },
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Future<void> _requestLocationPermission() async {
-    final status = await Permission.location.request();
-    if (status.isGranted) {
-      _getCurrentLocation();
+  Future<void> _loadStoreDetails() async {
+    try {
+      final result = await _storeCatalogService.fetchStoreDetails();
+      if (!mounted || result['success'] != true) return;
+      final data = Map<String, dynamic>.from(result['data'] ?? {});
+      setState(() {
+        _appName = (data['store_name'] ?? _appName).toString();
+        _storeTagline = (data['store_tagline'] ?? _storeTagline).toString();
+        _deliveringTime = (data['delivering_time'] ?? _deliveringTime).toString();
+      });
+    } catch (e) {
+      debugPrint('Error loading store details: $e');
     }
   }
 
@@ -1417,7 +1186,7 @@ class _HomePageState extends State<HomePage> {
         _locationError = e.toString();
         _isLoadingLocation = false;
       });
-      print('Error getting location: $e');
+      debugPrint('Error getting location: $e');
     }
   }
 
@@ -1489,7 +1258,7 @@ class _HomePageState extends State<HomePage> {
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
                   child: Image.network(
-                    item['image_url'],
+                    mediaUrl(item['image_url'], folder: 'advertising'),
                     fit: BoxFit.cover,
                     errorBuilder: (context, error, stackTrace) =>
                         const Center(child: Icon(Icons.error)),
@@ -1593,11 +1362,11 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _getProductByBarcode(String barcode) async {
     try {
-      print('Scanning barcode: $barcode');
+      debugPrint('Scanning barcode: $barcode');
       final token = await _authService.getToken();
       if (token == null) throw Exception('No authentication token found');
       
-      print('Making API call to: ${ApiConfig.productsGetByBarcode}');
+      debugPrint('Making API call to: ${ApiConfig.productsGetByBarcode}');
       
       // Get product by barcode
       final response = await http.post(
@@ -1611,14 +1380,14 @@ class _HomePageState extends State<HomePage> {
         }),
       );
 
-      print('API Response Status: ${response.statusCode}');
-      print('API Response Body: ${response.body}');
+      debugPrint('API Response Status: ${response.statusCode}');
+      debugPrint('API Response Body: ${response.body}');
 
       final data = jsonDecode(response.body);
       
       if (data['success'] == true) {
         final productId = data['data']['productId'];
-        print('Product found, navigating to product ID: $productId');
+        debugPrint('Product found, navigating to product ID: $productId');
         
         // Navigate to product detail page
         if (mounted) {
@@ -1637,7 +1406,7 @@ class _HomePageState extends State<HomePage> {
           );
         }
       } else {
-        print('Product not found: ${data['message']}');
+        debugPrint('Product not found: ${data['message']}');
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -1649,7 +1418,7 @@ class _HomePageState extends State<HomePage> {
         }
       }
     } catch (e) {
-      print('Error in _getProductByBarcode: $e');
+      debugPrint('Error in _getProductByBarcode: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1664,16 +1433,6 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    final brands = [
-      {'name': 'Amul', 'image': 'assets/images/brand_8.png'},
-      {'name': 'Pepsi', 'image': 'assets/images/brand_2.png'},
-      {'name': 'Britannia', 'image': 'assets/images/brand_3.png'},
-      {'name': 'Parle', 'image': 'assets/images/brand_4.png'},
-      {'name': 'Cadbury', 'image': 'assets/images/brand_5.png'},
-      {'name': 'CocaCola', 'image': 'assets/images/brand_6.png'},
-      {'name': 'ITC', 'image': 'assets/images/brand_7.png'},
-      {'name': 'Colgate', 'image': 'assets/images/brand_1.png'},
-    ];
     return Scaffold(
       backgroundColor: const Color(0xFFF8F6F9),
       appBar: AppBar(
@@ -1798,103 +1557,103 @@ class _HomePageState extends State<HomePage> {
                   ),
                   const SizedBox(height: 12),
                   Container(
-                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: Color(0xFFF8F6F9),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    _appName,
-                                    style: const TextStyle(
-                                      color: Color(0xFFB00060),
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 20,
-                                      letterSpacing: 1.2,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  const Text(
-                                    'shop purchases made easy',
-                                    style: TextStyle(
-                                      color: Colors.black87,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w400,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                const Text(
-                                  'Delivering in',
-                                  style: TextStyle(
-                                    color: Colors.black87,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w400,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Row(
-                                  children: const [
-                                    Icon(Icons.flash_on, color: Color(0xFFB00060), size: 20),
-                                    SizedBox(width: 4),
+                      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8F6F9),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
                                     Text(
-                                      '12 Hrs',
-                                      style: TextStyle(
+                                      _appName,
+                                      style: const TextStyle(
                                         color: Color(0xFFB00060),
                                         fontWeight: FontWeight.bold,
-                                        fontSize: 18,
+                                        fontSize: 20,
+                                        letterSpacing: 1.2,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _storeTagline,
+                                      style: const TextStyle(
+                                        color: Colors.black87,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w400,
                                       ),
                                     ),
                                   ],
                                 ),
-                              ],
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        const Divider(thickness: 1, color: Color(0xFFE0CFE6)),
-                        const SizedBox(height: 8),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              flex: 2,
-                              child: Text(
-                                'want branded products for your retail store ? We are here to deliver all branded products in your retail store.',
-                                style: TextStyle(
-                                  color: Colors.black87,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w400,
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  const Text(
+                                    'Delivering in',
+                                    style: TextStyle(
+                                      color: Colors.black87,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w400,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Row(
+                                    children: [
+                                      const Icon(Icons.flash_on, color: Color(0xFFB00060), size: 20),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        _deliveringTime,
+                                        style: const TextStyle(
+                                          color: Color(0xFFB00060),
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 18,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          const Divider(thickness: 1, color: Color(0xFFE0CFE6)),
+                          const SizedBox(height: 8),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Expanded(
+                                flex: 2,
+                                child: Text(
+                                  'want branded products for your retail store ? We are here to deliver all branded products in your retail store.',
+                                  style: TextStyle(
+                                    color: Colors.black87,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w400,
+                                  ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              flex: 1,
-                              child: Image.asset(
-                                'assets/images/hourglass_illustration.png',
-                                width: 80,
-                                height: 80,
-                                fit: BoxFit.contain,
+                              const SizedBox(width: 12),
+                              Expanded(
+                                flex: 1,
+                                child: Image.asset(
+                                  'assets/images/hourglass_illustration.png',
+                                  width: 80,
+                                  height: 80,
+                                  fit: BoxFit.contain,
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                      ],
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
                   const SizedBox(height: 18),
                   const Text(
                     'Store Category',
@@ -1945,22 +1704,25 @@ class _HomePageState extends State<HomePage> {
                           },
                           child: Column(
                             children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(18),
-                                child: Image.network(
-                                  cat.imageUrl,
-                                  width: double.infinity,
-                                  height: 70,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (context, error, stackTrace) =>
-                                      const Icon(Icons.image_not_supported, size: 38, color: Colors.grey),
+                              Expanded(
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(18),
+                                  child: Image.network(
+                                    mediaUrl(cat.imageUrl, folder: 'category'),
+                                    width: double.infinity,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (context, error, stackTrace) =>
+                                        const Icon(Icons.image_not_supported, size: 38, color: Colors.grey),
+                                  ),
                                 ),
                               ),
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 6),
                               Text(
                                 cat.name,
                                 textAlign: TextAlign.center,
-                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
                               ),
                             ],
                           ),
@@ -2008,13 +1770,35 @@ class _HomePageState extends State<HomePage> {
                       itemCount: _brands.length,
                       itemBuilder: (context, index) {
                         final brand = _brands[index];
-                        return ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: Image.network(
-                            brand['image_url'],
-                            fit: BoxFit.contain,
-                            errorBuilder: (context, error, stackTrace) =>
-                                const Icon(Icons.image_not_supported, size: 38, color: Colors.grey),
+                        final brandId = brand['id'] is int
+                            ? brand['id'] as int
+                            : int.tryParse(brand['id']?.toString() ?? '');
+                        return Material(
+                          color: Colors.transparent,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: brandId == null
+                                ? null
+                                : () {
+                                    Navigator.pushNamed(
+                                      context,
+                                      '/brand-products',
+                                      arguments: {
+                                        'brandId': brandId,
+                                        'brandName': brand['brand_name']?.toString(),
+                                        'brandImage': brand['image_url']?.toString(),
+                                      },
+                                    );
+                                  },
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: Image.network(
+                                mediaUrl(brand['image_url'], folder: 'brands'),
+                                fit: BoxFit.contain,
+                                errorBuilder: (context, error, stackTrace) =>
+                                    const Icon(Icons.image_not_supported, size: 38, color: Colors.grey),
+                              ),
+                            ),
                           ),
                         );
                       },
@@ -2081,7 +1865,7 @@ class _HomePageState extends State<HomePage> {
                                           ? ClipRRect(
                                               borderRadius: BorderRadius.circular(8),
                                               child: Image.network(
-                                                prod['PROD_IMAGE_1'],
+                                                mediaUrl(prod['PROD_IMAGE_1']),
                                                 width: 38,
                                                 height: 38,
                                                 fit: BoxFit.cover,
@@ -2115,9 +1899,9 @@ class _HomePageState extends State<HomePage> {
     }
 
     if (kIsWeb) {
-      return Column(
+      return const Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: const [
+        children: [
           Text(
             'Web Browser',
             style: TextStyle(
@@ -2252,8 +2036,10 @@ class _HomePageState extends State<HomePage> {
         ),
       );
     } else if (_user?.role.toLowerCase() == 'customer') {
-      // Cart floating action button for customers
+      // Floating cart only when cart has products; badge shows count
+      if (_cartCount <= 0) return null;
       return Stack(
+        clipBehavior: Clip.none,
         children: [
           FloatingActionButton(
             backgroundColor: const Color(0xFF9B1B1B),
@@ -2264,31 +2050,30 @@ class _HomePageState extends State<HomePage> {
             },
             child: const Icon(Icons.shopping_cart_outlined, color: Colors.white),
           ),
-          if (_cartCount > 0)
-            Positioned(
-              right: 0,
-              top: 0,
-              child: Container(
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  color: Colors.red,
-                  borderRadius: BorderRadius.circular(10),
+          Positioned(
+            right: 0,
+            top: 0,
+            child: Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: Colors.red,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              constraints: const BoxConstraints(
+                minWidth: 20,
+                minHeight: 20,
+              ),
+              child: Text(
+                _cartCount.toString(),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
                 ),
-                constraints: const BoxConstraints(
-                  minWidth: 20,
-                  minHeight: 20,
-                ),
-                child: Text(
-                  _cartCount.toString(),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
+                textAlign: TextAlign.center,
               ),
             ),
+          ),
         ],
       );
     }

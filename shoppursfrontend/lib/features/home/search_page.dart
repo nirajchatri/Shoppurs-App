@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../../config/api_config.dart';
+import '../../utils/app_utils.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../widgets/qr_barcode_scanner_page.dart';
 
@@ -23,8 +24,6 @@ class _SearchPageState extends State<SearchPage> {
   
   List<Map<String, dynamic>> _searchResults = [];
   bool _isSearching = false;
-  String _searchError = '';
-  bool _showSearchDropdown = false;
 
   @override
   void initState() {
@@ -49,7 +48,6 @@ class _SearchPageState extends State<SearchPage> {
       } else {
         setState(() {
           _searchResults = [];
-          _showSearchDropdown = false;
         });
       }
     });
@@ -58,30 +56,22 @@ class _SearchPageState extends State<SearchPage> {
   Future<void> _searchProducts(String query) async {
     setState(() {
       _isSearching = true;
-      _searchError = '';
-      _showSearchDropdown = true;
     });
     
     final result = await _productService.searchProducts(query, context: context);
     
     setState(() {
       _isSearching = false;
-      _showSearchDropdown = true;
       
       if (result['success'] == true) {
         _searchResults = List<Map<String, dynamic>>.from(result['data'] ?? []);
-        _searchError = '';
       } else {
         _searchResults = [];
-        _searchError = result['message'] ?? 'Search failed';
       }
     });
   }
 
   void _onSearchResultTap(Map<String, dynamic> product) {
-    setState(() {
-      _showSearchDropdown = false;
-    });
     Navigator.pushNamed(context, '/product-detail', arguments: product['PROD_ID']);
   }
 
@@ -312,7 +302,7 @@ class _SearchPageState extends State<SearchPage> {
                           clipBehavior: Clip.hardEdge,
                           child: prod['PROD_IMAGE_1'] != null && prod['PROD_IMAGE_1'].toString().isNotEmpty
                               ? Image.network(
-                                  prod['PROD_IMAGE_1'],
+                                  mediaUrl(prod['PROD_IMAGE_1']),
                                   fit: BoxFit.cover,
                                   errorBuilder: (context, error, stackTrace) =>
                                       const Icon(Icons.image_not_supported, size: 30, color: Colors.grey),

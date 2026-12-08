@@ -16,11 +16,14 @@ class BarcodeScannerPage extends StatefulWidget {
        super(key: key);
 
   @override
-  _BarcodeScannerPageState createState() => _BarcodeScannerPageState();
+  State<BarcodeScannerPage> createState() => _BarcodeScannerPageState();
 }
 
 class _BarcodeScannerPageState extends State<BarcodeScannerPage> {
-  MobileScannerController cameraController = MobileScannerController();
+  final MobileScannerController cameraController = MobileScannerController(
+    detectionSpeed: DetectionSpeed.unrestricted,
+    facing: CameraFacing.back,
+  );
   bool isProcessing = false;
   bool isCameraInitialized = false;
   String? cameraError;
@@ -178,6 +181,7 @@ class _BarcodeScannerPageState extends State<BarcodeScannerPage> {
           else
             MobileScanner(
               controller: cameraController,
+              fit: BoxFit.cover,
               onDetect: (capture) async {
                 if (!isProcessing) {
                   final List<Barcode> barcodes = capture.barcodes;
@@ -189,7 +193,7 @@ class _BarcodeScannerPageState extends State<BarcodeScannerPage> {
                       });
                       
                       try {
-                        print('Barcode detected: ${barcode.rawValue!}');
+                        debugPrint('Barcode detected: ${barcode.rawValue!}');
                         
                         if (widget.onBarcodeScanned != null) {
                           // Close the scanner first for single scan mode
@@ -220,7 +224,7 @@ class _BarcodeScannerPageState extends State<BarcodeScannerPage> {
                           });
                         }
                       } catch (e) {
-                        print('Error processing barcode: $e');
+                        debugPrint('Error processing barcode: $e');
                         // Reset processing state on error
                         if (mounted) {
                           setState(() {
@@ -233,19 +237,9 @@ class _BarcodeScannerPageState extends State<BarcodeScannerPage> {
                 }
               },
             ),
-          // Overlay with scanning area
+          // Full-frame corner guides (no small cutout overlay)
           if (isCameraInitialized && cameraError == null)
-            Container(
-              decoration: ShapeDecoration(
-                shape: ScannerOverlayShape(
-                  borderColor: const Color(0xFF9B1B1B),
-                  borderRadius: 10,
-                  borderLength: 30,
-                  borderWidth: 4,
-                  cutOutSize: 250,
-                ),
-              ),
-            ),
+            const IgnorePointer(child: _FullFrameCornerGuides()),
           // Scanned Products List (only for cart mode)
           if (scannedProducts.isNotEmpty && isCameraInitialized && cameraError == null && widget.onBarcodeScannedWithReturn != null)
             Positioned(
@@ -255,7 +249,7 @@ class _BarcodeScannerPageState extends State<BarcodeScannerPage> {
               child: Container(
                 constraints: const BoxConstraints(maxHeight: 200),
                 decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.8),
+                  color: Colors.black.withValues(alpha: 0.8),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Column(
@@ -380,6 +374,48 @@ class _BarcodeScannerPageState extends State<BarcodeScannerPage> {
   }
 }
 
+class _FullFrameCornerGuides extends StatelessWidget {
+  const _FullFrameCornerGuides();
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      painter: _CornerGuidesPainter(),
+      child: const SizedBox.expand(),
+    );
+  }
+}
+
+class _CornerGuidesPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFF9B1B1B)
+      ..strokeWidth = 4
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    const inset = 24.0;
+    const len = 36.0;
+    const left = inset;
+    const top = inset + 40;
+    final right = size.width - inset;
+    final bottom = size.height - inset - 80;
+
+    canvas.drawLine(const Offset(left, top), const Offset(left + len, top), paint);
+    canvas.drawLine(const Offset(left, top), const Offset(left, top + len), paint);
+    canvas.drawLine(Offset(right, top), Offset(right - len, top), paint);
+    canvas.drawLine(Offset(right, top), Offset(right, top + len), paint);
+    canvas.drawLine(Offset(left, bottom), Offset(left + len, bottom), paint);
+    canvas.drawLine(Offset(left, bottom), Offset(left, bottom - len), paint);
+    canvas.drawLine(Offset(right, bottom), Offset(right - len, bottom), paint);
+    canvas.drawLine(Offset(right, bottom), Offset(right, bottom - len), paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
 class ScannerOverlayShape extends ShapeBorder {
   const ScannerOverlayShape({
     this.borderColor = Colors.red,
@@ -430,9 +466,7 @@ class ScannerOverlayShape extends ShapeBorder {
   @override
   void paint(Canvas canvas, Rect rect, {TextDirection? textDirection}) {
     final width = rect.width;
-    final borderWidthSize = width / 2;
     final height = rect.height;
-    final borderHeightSize = height / 2;
     final cutOutWidth =
         this.cutOutWidth < width ? this.cutOutWidth : width - borderWidth;
     final cutOutHeight =

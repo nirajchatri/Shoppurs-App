@@ -2,6 +2,9 @@ const { pool: db } = require('../config/database');
 const bcrypt = require('bcryptjs');
 const path = require('path');
 const QRCode = require('qrcode');
+const { publicMediaUrl, restoreProductStock, omitPassword, auditActor, cartLineTotal, sumOrderItemTotals, attachOrderItemTotals, orderUnitValueSql } = require('../utils/helpers');
+const { ensureInvoicePdf } = require('../utils/invoiceGenerator');
+const { markLeadsConvertedByMobile } = require('../utils/leadCleanup');
 
 // Create directory function
 function createDirectory(dirPath) {
@@ -35,19 +38,31 @@ const addProduct = async (req, res) => {
       prodExpiryDate,
       prodMfgBy,
       prodCatId,
+      prodBrandId,
       isBarcodeAvailable = 'N',
       productUnits = [], // Array of product units
       barcodes = [] // Array of barcodes
     } = req.body;
 
     // Parse JSON strings if they are strings
-    const parsedProductUnits = typeof productUnits === 'string' ? JSON.parse(productUnits) : productUnits;
-    const parsedBarcodes = typeof barcodes === 'string' ? JSON.parse(barcodes) : barcodes;
+    const parseMaybeJson = (value, fallback) => {
+      if (value == null || value === '') return fallback;
+      if (typeof value === 'string') {
+        try { return JSON.parse(value); } catch (_) { return fallback; }
+      }
+      return value;
+    };
+    const parsedProductUnits = parseMaybeJson(productUnits, []);
+    const parsedBarcodes = parseMaybeJson(barcodes, []);
 
     // Get uploaded image filenames
     const prodImage1 = req.uploadedFiles?.prodImage1 || null;
     const prodImage2 = req.uploadedFiles?.prodImage2 || null;
     const prodImage3 = req.uploadedFiles?.prodImage3 || null;
+
+    const nextBrandId = prodBrandId === undefined || prodBrandId === null || prodBrandId === ''
+      ? null
+      : parseInt(prodBrandId, 10) || null;
 
     // Insert product first
     const [result] = await connection.query(
@@ -55,14 +70,14 @@ const addProduct = async (req, res) => {
         PROD_SUB_CAT_ID, PROD_NAME, PROD_CODE, PROD_DESC, PROD_MRP, PROD_SP,
         PROD_REORDER_LEVEL, PROD_QOH, PROD_HSN_CODE, PROD_CGST, PROD_IGST, PROD_SGST,
         PROD_MFG_DATE, PROD_EXPIRY_DATE, PROD_MFG_BY, PROD_IMAGE_1, PROD_IMAGE_2,
-        PROD_IMAGE_3, PROD_CAT_ID, IS_BARCODE_AVAILABLE, DEL_STATUS,
+        PROD_IMAGE_3, PROD_CAT_ID, PROD_BRAND_ID, IS_BARCODE_AVAILABLE, DEL_STATUS,
         CREATED_BY, UPDATED_BY, CREATED_DATE, UPDATED_DATE
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'N', ?, ?, NOW(), NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'A', ?, ?, NOW(), NOW())`,
       [
         prodSubCatId, prodName, prodCode, prodDesc, prodMrp, prodSp,
         prodReorderLevel, prodQoh, prodHsnCode, prodCgst, prodIgst, prodSgst,
-        prodMfgDate, prodExpiryDate, prodMfgBy, prodImage1, prodImage2,
-        prodImage3, prodCatId, isBarcodeAvailable,
+        prodMfgDate || null, prodExpiryDate || null, prodMfgBy, prodImage1, prodImage2,
+        prodImage3, prodCatId, nextBrandId, isBarcodeAvailable,
         req.user.USERNAME, req.user.USERNAME
       ]
     );
@@ -155,9 +170,9 @@ const addProduct = async (req, res) => {
       data: {
         product: {
           ...createdProduct[0],
-          PROD_IMAGE_1: createdProduct[0].PROD_IMAGE_1 ? `/uploads/products/${createdProduct[0].PROD_IMAGE_1}` : null,
-          PROD_IMAGE_2: createdProduct[0].PROD_IMAGE_2 ? `/uploads/products/${createdProduct[0].PROD_IMAGE_2}` : null,
-          PROD_IMAGE_3: createdProduct[0].PROD_IMAGE_3 ? `/uploads/products/${createdProduct[0].PROD_IMAGE_3}` : null
+          PROD_IMAGE_1: publicMediaUrl(createdProduct[0].PROD_IMAGE_1, 'products'),
+          PROD_IMAGE_2: publicMediaUrl(createdProduct[0].PROD_IMAGE_2, 'products'),
+          PROD_IMAGE_3: publicMediaUrl(createdProduct[0].PROD_IMAGE_3, 'products')
         },
         units: productUnitsResult,
         barcodes: productBarcodes
@@ -200,16 +215,26 @@ const editProduct = async (req, res) => {
       prodExpiryDate,
       prodMfgBy,
       prodCatId,
+      prodBrandId,
       isBarcodeAvailable,
       productUnits = [], // Array of product units
       barcodes = [], // Array of barcodes
       removeImages = [] // Array of image numbers to remove (1, 2, or 3)
     } = req.body;
 
+    const parseMaybeJson = (value, fallback) => {
+      if (value == null || value === '') return fallback;
+      if (typeof value === 'string') {
+        try { return JSON.parse(value); } catch (_) { return fallback; }
+      }
+      return value;
+    };
+
     // Parse JSON strings if they are strings
-    const parsedProductUnits = typeof productUnits === 'string' ? JSON.parse(productUnits) : productUnits;
-    const parsedBarcodes = typeof barcodes === 'string' ? JSON.parse(barcodes) : barcodes;
-    const parsedRemoveImages = typeof removeImages === 'string' ? JSON.parse(removeImages) : removeImages;
+    const parsedProductUnits = parseMaybeJson(productUnits, []);
+    const parsedBarcodes = parseMaybeJson(barcodes, []);
+    const parsedRemoveImages = parseMaybeJson(removeImages, []).map((value) => parseInt(value, 10));
+    const barcodesProvided = Object.prototype.hasOwnProperty.call(req.body, 'barcodes');
 
     // First check if product exists
     const [existingProduct] = await connection.query(
@@ -232,11 +257,33 @@ const editProduct = async (req, res) => {
 
     // Prepare image update fields
     const currentProduct = existingProduct[0];
+    const keep = (value, fallback) => (value == null || value === '' ? fallback : value);
+    const nextBarcodeFlag = keep(isBarcodeAvailable, currentProduct.IS_BARCODE_AVAILABLE || 'N');
+    const nextSubCatId = keep(prodSubCatId, currentProduct.PROD_SUB_CAT_ID);
+    let nextCatId = keep(prodCatId, currentProduct.PROD_CAT_ID);
+    if (nextSubCatId) {
+      const [subRows] = await connection.query(
+        'SELECT SUB_CATEGORY_CAT_ID FROM sub_category WHERE SUB_CATEGORY_ID = ?',
+        [nextSubCatId]
+      );
+      if (subRows.length > 0) {
+        nextCatId = subRows[0].SUB_CATEGORY_CAT_ID;
+      }
+    }
     const updatedImages = {
       PROD_IMAGE_1: parsedRemoveImages.includes(1) ? null : (prodImage1 || currentProduct.PROD_IMAGE_1),
       PROD_IMAGE_2: parsedRemoveImages.includes(2) ? null : (prodImage2 || currentProduct.PROD_IMAGE_2),
       PROD_IMAGE_3: parsedRemoveImages.includes(3) ? null : (prodImage3 || currentProduct.PROD_IMAGE_3)
     };
+
+    let nextBrandId = currentProduct.PROD_BRAND_ID;
+    if (Object.prototype.hasOwnProperty.call(req.body, 'prodBrandId')) {
+      if (prodBrandId === null || prodBrandId === '' || prodBrandId === 'null') {
+        nextBrandId = null;
+      } else {
+        nextBrandId = parseInt(prodBrandId, 10) || null;
+      }
+    }
 
     // Update product details
     await connection.query(
@@ -246,14 +293,26 @@ const editProduct = async (req, res) => {
         PROD_HSN_CODE = ?, PROD_CGST = ?, PROD_IGST = ?, PROD_SGST = ?,
         PROD_MFG_DATE = ?, PROD_EXPIRY_DATE = ?, PROD_MFG_BY = ?,
         PROD_IMAGE_1 = ?, PROD_IMAGE_2 = ?, PROD_IMAGE_3 = ?,
-        PROD_CAT_ID = ?, IS_BARCODE_AVAILABLE = ?, UPDATED_BY = ?, UPDATED_DATE = NOW()
+        PROD_CAT_ID = ?, PROD_BRAND_ID = ?, IS_BARCODE_AVAILABLE = ?, UPDATED_BY = ?, UPDATED_DATE = NOW()
       WHERE PROD_ID = ?`,
       [
-        prodSubCatId, prodName, prodCode, prodDesc, prodMrp, prodSp,
-        prodReorderLevel, prodQoh, prodHsnCode, prodCgst, prodIgst, prodSgst,
-        prodMfgDate, prodExpiryDate, prodMfgBy,
+        nextSubCatId,
+        keep(prodName, currentProduct.PROD_NAME),
+        keep(prodCode, currentProduct.PROD_CODE),
+        keep(prodDesc, currentProduct.PROD_DESC),
+        keep(prodMrp, currentProduct.PROD_MRP),
+        keep(prodSp, currentProduct.PROD_SP),
+        keep(prodReorderLevel, currentProduct.PROD_REORDER_LEVEL),
+        keep(prodQoh, currentProduct.PROD_QOH),
+        keep(prodHsnCode, currentProduct.PROD_HSN_CODE),
+        keep(prodCgst, currentProduct.PROD_CGST),
+        keep(prodIgst, currentProduct.PROD_IGST),
+        keep(prodSgst, currentProduct.PROD_SGST),
+        keep(prodMfgDate, currentProduct.PROD_MFG_DATE),
+        keep(prodExpiryDate, currentProduct.PROD_EXPIRY_DATE),
+        keep(prodMfgBy, currentProduct.PROD_MFG_BY),
         updatedImages.PROD_IMAGE_1, updatedImages.PROD_IMAGE_2, updatedImages.PROD_IMAGE_3,
-        prodCatId, isBarcodeAvailable, req.user.USERNAME, productId
+        nextCatId, nextBrandId, nextBarcodeFlag, req.user.USERNAME, productId
       ]
     );
 
@@ -287,14 +346,19 @@ const editProduct = async (req, res) => {
       );
     }
 
-    // Handle barcodes - First delete existing barcodes, then add new ones
-    // Always delete existing barcodes first
-    await connection.query(
-      'DELETE FROM product_barcodes WHERE PRDB_PROD_ID = ?',
-      [productId]
-    );
+    // Replace barcodes only when the client sent a barcode list.
+    // An empty list with barcode availability still enabled keeps existing barcodes.
+    const shouldClearBarcodes = barcodesProvided && parsedBarcodes.length === 0 && String(nextBarcodeFlag).toUpperCase() === 'N';
+    const shouldReplaceBarcodes = barcodesProvided && parsedBarcodes.length > 0;
 
-    if (parsedBarcodes && parsedBarcodes.length > 0) {
+    if (shouldClearBarcodes || shouldReplaceBarcodes) {
+      await connection.query(
+        'DELETE FROM product_barcodes WHERE PRDB_PROD_ID = ?',
+        [productId]
+      );
+    }
+
+    if (shouldReplaceBarcodes) {
       // Get the last barcode code
       const [lastBarcode] = await connection.query(
         'SELECT PRDB_CODE FROM product_barcodes ORDER BY PRDB_ID DESC LIMIT 1'
@@ -303,8 +367,8 @@ const editProduct = async (req, res) => {
       let nextNumber = 1;
       if (lastBarcode.length > 0) {
         const lastCode = lastBarcode[0].PRDB_CODE;
-        const lastNumber = parseInt(lastCode.replace('BAR', ''));
-        nextNumber = lastNumber + 1;
+        const lastNumber = parseInt(String(lastCode).replace('BAR', ''), 10);
+        nextNumber = Number.isFinite(lastNumber) ? lastNumber + 1 : 1;
       }
 
       const barcodeValues = parsedBarcodes.map((barcode, index) => {
@@ -329,8 +393,7 @@ const editProduct = async (req, res) => {
         'UPDATE product_master SET IS_BARCODE_AVAILABLE = "Y" WHERE PROD_ID = ?',
         [productId]
       );
-    } else {
-      // If no barcodes provided, update product to indicate no barcodes
+    } else if (shouldClearBarcodes) {
       await connection.query(
         'UPDATE product_master SET IS_BARCODE_AVAILABLE = "N" WHERE PROD_ID = ?',
         [productId]
@@ -363,9 +426,9 @@ const editProduct = async (req, res) => {
       data: {
         product: {
           ...updatedProduct[0],
-          PROD_IMAGE_1: updatedProduct[0].PROD_IMAGE_1 ? `/uploads/products/${updatedProduct[0].PROD_IMAGE_1}` : null,
-          PROD_IMAGE_2: updatedProduct[0].PROD_IMAGE_2 ? `/uploads/products/${updatedProduct[0].PROD_IMAGE_2}` : null,
-          PROD_IMAGE_3: updatedProduct[0].PROD_IMAGE_3 ? `/uploads/products/${updatedProduct[0].PROD_IMAGE_3}` : null
+          PROD_IMAGE_1: publicMediaUrl(updatedProduct[0].PROD_IMAGE_1, 'products'),
+          PROD_IMAGE_2: publicMediaUrl(updatedProduct[0].PROD_IMAGE_2, 'products'),
+          PROD_IMAGE_3: publicMediaUrl(updatedProduct[0].PROD_IMAGE_3, 'products')
         },
         units: activeUnits,
         barcodes: activeBarcodes
@@ -385,21 +448,52 @@ const editProduct = async (req, res) => {
 };
 
 // Category Management APIs
+const toShowFlag = (value, fallback = 1) => {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  const normalized = String(value).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'show', 'on', 'y'].includes(normalized)) return 1;
+  if (['0', 'false', 'no', 'hide', 'off', 'n'].includes(normalized)) return 0;
+  return fallback;
+};
+
 const addCategory = async (req, res) => {
   try {
-    const { categoryName, catImage } = req.body;
+    const categoryName = String(req.body.categoryName || '').trim();
+    const catImage = req.uploadedFile?.filename || String(req.body.catImage || '').trim() || null;
+    const isShow = toShowFlag(req.body.isShow ?? req.body.is_show, 1);
+
+    if (!categoryName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Category name is required'
+      });
+    }
+
+    if (!catImage) {
+      return res.status(400).json({
+        success: false,
+        message: 'Category image is required'
+      });
+    }
 
     const [result] = await db.promise().query(
       `INSERT INTO category (
-        CATEGORY_NAME, CAT_IMAGE, DEL_STATUS, CREATED_BY, UPDATED_BY, CREATED_DATE, UPDATED_DATE
-      ) VALUES (?, ?, 'N', ?, ?, NOW(), NOW())`,
-      [categoryName, catImage, req.user.USERNAME, req.user.USERNAME]
+        CATEGORY_NAME, CAT_IMAGE, DEL_STATUS, is_show, CREATED_BY, UPDATED_BY, CREATED_DATE, UPDATED_DATE
+      ) VALUES (?, ?, '0', ?, ?, ?, NOW(), NOW())`,
+      [categoryName, catImage, isShow, req.user.USERNAME, req.user.USERNAME]
     );
 
     res.status(201).json({
       success: true,
       message: 'Category added successfully',
-      categoryId: result.insertId
+      categoryId: result.insertId,
+      data: {
+        CATEGORY_ID: result.insertId,
+        CATEGORY_NAME: categoryName,
+        CAT_IMAGE: catImage,
+        is_show: isShow
+      }
     });
   } catch (error) {
     console.error('Add category error:', error);
@@ -414,31 +508,297 @@ const addCategory = async (req, res) => {
 const editCategory = async (req, res) => {
   try {
     const { categoryId } = req.params;
-    const { categoryName, catImage } = req.body;
+    const categoryName = String(req.body.categoryName || '').trim();
+    const isShow = toShowFlag(req.body.isShow ?? req.body.is_show, 1);
 
-    const [result] = await db.promise().query(
-      `UPDATE category SET 
-        CATEGORY_NAME = ?, CAT_IMAGE = ?, UPDATED_BY = ?, UPDATED_DATE = NOW()
-      WHERE CATEGORY_ID = ?`,
-      [categoryName, catImage, req.user.USERNAME, categoryId]
+    if (!categoryName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Category name is required'
+      });
+    }
+
+    const [existing] = await db.promise().query(
+      'SELECT CATEGORY_ID, CAT_IMAGE FROM category WHERE CATEGORY_ID = ? AND DEL_STATUS != ?',
+      [categoryId, 'Y']
     );
 
-    if (result.affectedRows === 0) {
+    if (existing.length === 0) {
       return res.status(404).json({
         success: false,
         message: 'Category not found'
       });
     }
 
+    const catImage = req.uploadedFile?.filename || String(req.body.catImage || '').trim() || existing[0].CAT_IMAGE;
+
+    await db.promise().query(
+      `UPDATE category SET 
+        CATEGORY_NAME = ?, CAT_IMAGE = ?, is_show = ?, UPDATED_BY = ?, UPDATED_DATE = NOW()
+      WHERE CATEGORY_ID = ?`,
+      [categoryName, catImage, isShow, req.user.USERNAME, categoryId]
+    );
+
     res.json({
       success: true,
-      message: 'Category updated successfully'
+      message: 'Category updated successfully',
+      data: {
+        CATEGORY_ID: Number(categoryId),
+        CATEGORY_NAME: categoryName,
+        CAT_IMAGE: catImage,
+        is_show: isShow
+      }
     });
   } catch (error) {
     console.error('Edit category error:', error);
     res.status(500).json({
       success: false,
       message: 'Error updating category',
+      error: error.message
+    });
+  }
+};
+
+const addSubCategory = async (req, res) => {
+  try {
+    const subCategoryName = String(req.body.subCategoryName || '').trim();
+    const categoryId = Number(req.body.categoryId);
+    const subCatImage = req.uploadedFile?.filename || String(req.body.subCatImage || '').trim() || null;
+    const isShow = toShowFlag(req.body.isShow ?? req.body.is_show, 1);
+
+    if (!subCategoryName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Sub category name is required'
+      });
+    }
+
+    if (!categoryId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Parent category is required'
+      });
+    }
+
+    if (!subCatImage) {
+      return res.status(400).json({
+        success: false,
+        message: 'Sub category image is required'
+      });
+    }
+
+    const [categories] = await db.promise().query(
+      'SELECT CATEGORY_ID FROM category WHERE CATEGORY_ID = ? AND DEL_STATUS != ?',
+      [categoryId, 'Y']
+    );
+
+    if (categories.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Parent category not found'
+      });
+    }
+
+    const [result] = await db.promise().query(
+      `INSERT INTO sub_category (
+        SUB_CATEGORY_NAME, SUB_CATEGORY_CAT_ID, SUB_CAT_IMAGE, DEL_STATUS, is_show,
+        CREATED_BY, UPDATED_BY, CREATED_DATE, UPDATED_DATE
+      ) VALUES (?, ?, ?, '0', ?, ?, ?, NOW(), NOW())`,
+      [subCategoryName, categoryId, subCatImage, isShow, req.user.USERNAME, req.user.USERNAME]
+    );
+
+    res.status(201).json({
+      success: true,
+      message: 'Sub category added successfully',
+      subCategoryId: result.insertId,
+      data: {
+        SUB_CATEGORY_ID: result.insertId,
+        SUB_CATEGORY_NAME: subCategoryName,
+        SUB_CATEGORY_CAT_ID: categoryId,
+        SUB_CAT_IMAGE: subCatImage,
+        is_show: isShow
+      }
+    });
+  } catch (error) {
+    console.error('Add subcategory error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error adding sub category',
+      error: error.message
+    });
+  }
+};
+
+const editSubCategory = async (req, res) => {
+  try {
+    const { subCategoryId } = req.params;
+    const subCategoryName = String(req.body.subCategoryName || '').trim();
+    const categoryId = Number(req.body.categoryId);
+    const isShow = toShowFlag(req.body.isShow ?? req.body.is_show, 1);
+
+    if (!subCategoryName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Sub category name is required'
+      });
+    }
+
+    if (!categoryId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Parent category is required'
+      });
+    }
+
+    const [existing] = await db.promise().query(
+      'SELECT SUB_CATEGORY_ID, SUB_CAT_IMAGE FROM sub_category WHERE SUB_CATEGORY_ID = ? AND DEL_STATUS != ?',
+      [subCategoryId, 'Y']
+    );
+
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Sub category not found'
+      });
+    }
+
+    const [categories] = await db.promise().query(
+      'SELECT CATEGORY_ID FROM category WHERE CATEGORY_ID = ? AND DEL_STATUS != ?',
+      [categoryId, 'Y']
+    );
+
+    if (categories.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Parent category not found'
+      });
+    }
+
+    const subCatImage = req.uploadedFile?.filename || String(req.body.subCatImage || '').trim() || existing[0].SUB_CAT_IMAGE;
+
+    await db.promise().query(
+      `UPDATE sub_category SET
+        SUB_CATEGORY_NAME = ?, SUB_CATEGORY_CAT_ID = ?, SUB_CAT_IMAGE = ?, is_show = ?,
+        UPDATED_BY = ?, UPDATED_DATE = NOW()
+      WHERE SUB_CATEGORY_ID = ?`,
+      [subCategoryName, categoryId, subCatImage, isShow, req.user.USERNAME, subCategoryId]
+    );
+
+    res.json({
+      success: true,
+      message: 'Sub category updated successfully',
+      data: {
+        SUB_CATEGORY_ID: Number(subCategoryId),
+        SUB_CATEGORY_NAME: subCategoryName,
+        SUB_CATEGORY_CAT_ID: categoryId,
+        SUB_CAT_IMAGE: subCatImage,
+        is_show: isShow
+      }
+    });
+  } catch (error) {
+    console.error('Edit subcategory error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating sub category',
+      error: error.message
+    });
+  }
+};
+
+const addBrand = async (req, res) => {
+  try {
+    const brandName = String(req.body.brandName || '').trim();
+    const brandImage = req.uploadedFile?.filename || String(req.body.brandImage || req.body.image_url || '').trim() || null;
+    const isShow = toShowFlag(req.body.isShow ?? req.body.is_show, 1);
+
+    if (!brandName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Brand name is required'
+      });
+    }
+
+    if (!brandImage) {
+      return res.status(400).json({
+        success: false,
+        message: 'Brand image is required'
+      });
+    }
+
+    const [result] = await db.promise().query(
+      `INSERT INTO brand (brand_name, image_url, is_show, created_at)
+       VALUES (?, ?, ?, NOW())`,
+      [brandName, brandImage, isShow]
+    );
+
+    res.status(201).json({
+      success: true,
+      message: 'Brand added successfully',
+      brandId: result.insertId,
+      data: {
+        id: result.insertId,
+        brand_name: brandName,
+        image_url: brandImage,
+        is_show: isShow
+      }
+    });
+  } catch (error) {
+    console.error('Add brand error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error adding brand',
+      error: error.message
+    });
+  }
+};
+
+const editBrand = async (req, res) => {
+  try {
+    const { brandId } = req.params;
+    const brandName = String(req.body.brandName || '').trim();
+    const isShow = toShowFlag(req.body.isShow ?? req.body.is_show, 1);
+
+    if (!brandName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Brand name is required'
+      });
+    }
+
+    const [existing] = await db.promise().query(
+      'SELECT id, image_url FROM brand WHERE id = ?',
+      [brandId]
+    );
+
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Brand not found'
+      });
+    }
+
+    const brandImage = req.uploadedFile?.filename || String(req.body.brandImage || req.body.image_url || '').trim() || existing[0].image_url;
+
+    await db.promise().query(
+      'UPDATE brand SET brand_name = ?, image_url = ?, is_show = ? WHERE id = ?',
+      [brandName, brandImage, isShow, brandId]
+    );
+
+    res.json({
+      success: true,
+      message: 'Brand updated successfully',
+      data: {
+        id: Number(brandId),
+        brand_name: brandName,
+        image_url: brandImage,
+        is_show: isShow
+      }
+    });
+  } catch (error) {
+    console.error('Edit brand error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating brand',
       error: error.message
     });
   }
@@ -535,6 +895,7 @@ const searchUsers = async (req, res) => {
 };
 
 const editUser = async (req, res) => {
+  const fs = require('fs');
   try {
     const { userId } = req.params;
     const {
@@ -549,36 +910,117 @@ const editUser = async (req, res) => {
       isActive
     } = req.body;
 
-    // Check if user exists
-    const [existingUser] = await db.promise().query(
-      'SELECT USER_ID FROM user_info WHERE USER_ID = ?',
+    const [existingRows] = await db.promise().query(
+      `SELECT USER_ID, UL_ID, USERNAME, EMAIL, MOBILE, CITY, PROVINCE, ZIP, ADDRESS,
+              PHOTO, USER_TYPE, ISACTIVE
+       FROM user_info
+       WHERE USER_ID = ? AND USER_TYPE IN ('admin', 'employee')`,
       [userId]
     );
 
-    if (existingUser.length === 0) {
+    if (existingRows.length === 0) {
       return res.status(404).json({
         success: false,
-        message: 'User not found'
+        message: 'User not found or not an admin/employee'
       });
     }
 
-    const [result] = await db.promise().query(
+    const existing = existingRows[0];
+    const nextUsername = username !== undefined ? String(username).trim() : existing.USERNAME;
+    const nextEmail = email !== undefined ? String(email).trim() : existing.EMAIL;
+    const nextMobile = mobile !== undefined ? String(mobile).trim() : existing.MOBILE;
+    const nextCity = city !== undefined ? String(city).trim() : existing.CITY;
+    const nextProvince = province !== undefined ? String(province).trim() : existing.PROVINCE;
+    const nextZip = zip !== undefined ? String(zip).trim() : existing.ZIP;
+    const nextAddress = address !== undefined ? String(address).trim() : existing.ADDRESS;
+    const nextUserType = userType !== undefined && ['admin', 'employee'].includes(userType)
+      ? userType
+      : existing.USER_TYPE;
+    const nextIsActive = isActive !== undefined && ['Y', 'N'].includes(isActive)
+      ? isActive
+      : existing.ISACTIVE;
+
+    if (!nextUsername || nextUsername.length < 2) {
+      return res.status(400).json({
+        success: false,
+        message: 'Username must be at least 2 characters long'
+      });
+    }
+    if (!nextEmail) {
+      return res.status(400).json({
+        success: false,
+        message: 'Email is required'
+      });
+    }
+    if (!nextMobile) {
+      return res.status(400).json({
+        success: false,
+        message: 'Mobile number is required'
+      });
+    }
+
+    let nextPhoto = existing.PHOTO;
+    if (req.uploadedFile) {
+      if (existing.PHOTO) {
+        const oldPhotoPath = path.join(__dirname, '../../', existing.PHOTO);
+        if (fs.existsSync(oldPhotoPath)) {
+          try {
+            fs.unlinkSync(oldPhotoPath);
+          } catch (deleteError) {
+            console.log('Could not delete old profile photo:', deleteError.message);
+          }
+        }
+      }
+      nextPhoto = `uploads/users/profiles/${req.uploadedFile.filename}`;
+    }
+
+    await db.promise().query(
       `UPDATE user_info SET 
         USERNAME = ?, EMAIL = ?, MOBILE = ?, CITY = ?, PROVINCE = ?, ZIP = ?,
-        ADDRESS = ?, USER_TYPE = ?, ISACTIVE = ?, UPDATED_BY = ?, UPDATED_DATE = NOW()
+        ADDRESS = ?, PHOTO = ?, USER_TYPE = ?, ISACTIVE = ?, UPDATED_BY = ?, UPDATED_DATE = NOW()
       WHERE USER_ID = ?`,
       [
-        username, email, mobile, city, province, zip, address,
-        userType, isActive, req.user.USERNAME, userId
+        nextUsername, nextEmail, nextMobile, nextCity, nextProvince, nextZip, nextAddress,
+        nextPhoto, nextUserType, nextIsActive, auditActor(req.user), userId
       ]
     );
 
+    const [updatedRows] = await db.promise().query(
+      `SELECT USER_ID, UL_ID, USERNAME, EMAIL, MOBILE, CITY, PROVINCE, ZIP, ADDRESS,
+              PHOTO, FCM_TOKEN, CREATED_DATE, CREATED_BY, UPDATED_DATE, UPDATED_BY,
+              USER_TYPE, ISACTIVE, is_otp_verify
+       FROM user_info WHERE USER_ID = ?`,
+      [userId]
+    );
+
+    const updatedUser = updatedRows[0];
+    updatedUser.photo_url = publicMediaUrl(updatedUser.PHOTO, 'users/profiles') || null;
+
     res.json({
       success: true,
-      message: 'User updated successfully'
+      message: 'User updated successfully',
+      data: {
+        user: updatedUser
+      }
     });
   } catch (error) {
     console.error('Edit user error:', error);
+
+    if (req.uploadedFile) {
+      const uploadedFilePath = path.join(
+        __dirname,
+        '../../uploads/users/profiles/',
+        req.uploadedFile.filename
+      );
+      if (fs.existsSync(uploadedFilePath)) {
+        try {
+          fs.unlinkSync(uploadedFilePath);
+        } catch (deleteError) {
+          console.log('Could not clean up uploaded file:', deleteError.message);
+        }
+      }
+    }
+
     res.status(500).json({
       success: false,
       message: 'Error updating user',
@@ -614,7 +1056,7 @@ const fetchAllOrders = async (req, res) => {
       whereClause = 'WHERE ' + conditions.join(' AND ');
     }
 
-    // Fetch orders with user details and item count
+    // Fetch orders with user details, retailer photo, and item count
     const [orders] = await db.promise().query(
       `SELECT 
         co.CO_ID as ORDER_ID, 
@@ -636,9 +1078,13 @@ const fetchAllOrders = async (req, res) => {
         co.CO_CUST_NAME as CUSTOMER_NAME,
         u.EMAIL as CUSTOMER_EMAIL,
         co.CO_CUST_MOBILE as CUSTOMER_MOBILE,
+        r.RET_ID,
+        r.RET_SHOP_NAME,
+        r.RET_PHOTO,
         COUNT(cod.COD_ID) as TOTAL_ITEMS
        FROM cust_order co 
        LEFT JOIN user_info u ON co.CO_CUST_MOBILE = u.MOBILE
+       LEFT JOIN retailer_info r ON r.RET_MOBILE_NO = co.CO_CUST_MOBILE AND r.RET_DEL_STATUS = 'active'
        LEFT JOIN cust_order_details cod ON co.CO_ID = cod.COD_CO_ID
        ${whereClause}
        GROUP BY co.CO_ID
@@ -656,10 +1102,16 @@ const fetchAllOrders = async (req, res) => {
       params
     );
 
+    const ordersWithTotals = await attachOrderItemTotals(orders);
+    const mappedOrders = ordersWithTotals.map((order) => ({
+      ...order,
+      RET_PHOTO: publicMediaUrl(order.RET_PHOTO, 'retailers/profiles') || order.RET_PHOTO,
+    }));
+
     res.json({
       success: true,
       data: {
-        orders,
+        orders: mappedOrders,
         pagination: {
           currentPage: parseInt(page),
           totalPages: Math.ceil(countResult[0].total / limit),
@@ -685,7 +1137,7 @@ const editOrderStatus = async (req, res) => {
 
     // Check if order exists
     const [existingOrder] = await db.promise().query(
-      'SELECT CO_ID, CO_NO FROM cust_order WHERE CO_ID = ?',
+      'SELECT CO_ID, CO_NO, CO_STATUS, CREATED_DATE FROM cust_order WHERE CO_ID = ?',
       [orderId]
     );
 
@@ -733,8 +1185,17 @@ const editOrderStatus = async (req, res) => {
       updateParams = [status, orderNotes, orderId];
     }
 
+    const previousStatus = String(existingOrder[0].CO_STATUS || '').toLowerCase();
+    if (status === 'cancelled' && previousStatus !== 'cancelled' && previousStatus !== 'delivered') {
+      await restoreProductStock(db.promise(), orderId, existingOrder[0].CREATED_DATE);
+    }
+
     // Update order
     const [result] = await db.promise().query(updateQuery, updateParams);
+
+    if (String(status || '').toLowerCase() === 'delivered') {
+      await ensureInvoicePdf(orderId, { required: true });
+    }
 
     res.json({
       success: true,
@@ -755,7 +1216,7 @@ const getOrderDetails = async (req, res) => {
   try {
     const { orderId } = req.params;
 
-    // Get order details with customer info
+    // Get order details with customer info and order creator
     const [orderResult] = await db.promise().query(
       `SELECT 
         co.CO_ID as ORDER_ID, 
@@ -772,16 +1233,23 @@ const getOrderDetails = async (req, res) => {
         co.CO_PAYMENT_MODE as PAYMENT_METHOD, 
         co.CO_DELIVERY_NOTE as ORDER_NOTES,
         co.CO_IMAGE as PAYMENT_IMAGE_LEGACY,
-        co.PAYMENT_IMAGE,
+        COALESCE(NULLIF(co.PAYMENT_IMAGE, ''), co.CO_IMAGE) as PAYMENT_IMAGE,
         co.INVOICE_URL,
         co.CREATED_DATE,
         co.UPDATED_DATE,
+        co.CREATED_BY,
         co.CO_CUST_NAME as CUSTOMER_NAME,
         u.EMAIL as CUSTOMER_EMAIL,
         co.CO_CUST_MOBILE as CUSTOMER_MOBILE,
-        u.ADDRESS as CUSTOMER_ADDRESS
+        u.ADDRESS as CUSTOMER_ADDRESS,
+        emp.USER_ID as EMPLOYEE_ID,
+        emp.USERNAME as EMPLOYEE_NAME,
+        emp.PHOTO as EMPLOYEE_PHOTO,
+        emp.USER_TYPE as EMPLOYEE_TYPE,
+        emp.MOBILE as EMPLOYEE_MOBILE
        FROM cust_order co 
        LEFT JOIN user_info u ON co.CO_CUST_MOBILE = u.MOBILE
+       LEFT JOIN user_info emp ON emp.USER_ID = CAST(co.CREATED_BY AS UNSIGNED)
        WHERE co.CO_ID = ?`,
       [orderId]
     );
@@ -801,15 +1269,20 @@ const getOrderDetails = async (req, res) => {
         '' as UNIT_ID,
         cod.COD_QTY as QUANTITY,
         cod.PROD_SP as UNIT_PRICE,
-        (cod.COD_QTY * cod.PROD_SP) as TOTAL_PRICE,
         cod.PROD_NAME,
         cod.PROD_CODE,
         cod.PROD_DESC,
-        cod.PROD_IMAGE_1
+        cod.PROD_IMAGE_1,
+        cod.PROD_UNIT as PU_PROD_UNIT,
+        ${orderUnitValueSql('cod')} as PU_PROD_UNIT_VALUE
        FROM cust_order_details cod
        WHERE cod.COD_CO_ID = ?`,
       [orderId]
     );
+    orderItems.forEach((item) => {
+      item.TOTAL_PRICE = cartLineTotal(item.UNIT_PRICE, item.QUANTITY, item.PU_PROD_UNIT_VALUE);
+      item.PROD_IMAGE_1 = publicMediaUrl(item.PROD_IMAGE_1, 'products') || item.PROD_IMAGE_1;
+    });
 
     // Get retailer info based on customer's phone number
     const [retailerInfo] = await db.promise().query(
@@ -839,11 +1312,52 @@ const getOrderDetails = async (req, res) => {
       [orderResult[0].CUSTOMER_MOBILE]
     );
 
+    let invoiceUrl = orderResult[0].INVOICE_URL;
+    try {
+      invoiceUrl = await ensureInvoicePdf(orderId) || invoiceUrl;
+    } catch (invoiceError) {
+      console.error('Ensure invoice error:', invoiceError);
+    }
+
+    const orderRow = orderResult[0];
+    const employeeType = String(orderRow.EMPLOYEE_TYPE || '').toLowerCase();
+    const employeeInfo =
+      orderRow.EMPLOYEE_ID && (employeeType === 'employee' || employeeType === 'admin')
+        ? {
+            USER_ID: orderRow.EMPLOYEE_ID,
+            USERNAME: orderRow.EMPLOYEE_NAME,
+            PHOTO: publicMediaUrl(orderRow.EMPLOYEE_PHOTO, 'users/profiles') || orderRow.EMPLOYEE_PHOTO,
+            USER_TYPE: orderRow.EMPLOYEE_TYPE,
+            MOBILE: orderRow.EMPLOYEE_MOBILE,
+          }
+        : null;
+
+    const retailer = retailerInfo[0]
+      ? {
+          ...retailerInfo[0],
+          RET_PHOTO:
+            publicMediaUrl(retailerInfo[0].RET_PHOTO, 'retailers/profiles') ||
+            retailerInfo[0].RET_PHOTO,
+        }
+      : null;
+
+    const {
+      EMPLOYEE_ID,
+      EMPLOYEE_NAME,
+      EMPLOYEE_PHOTO,
+      EMPLOYEE_TYPE,
+      EMPLOYEE_MOBILE,
+      ...orderFields
+    } = orderRow;
+
     const orderDetails = {
-      ...orderResult[0],
+      ...orderFields,
+      ORDER_TOTAL: sumOrderItemTotals(orderItems),
       ORDER_ITEMS: orderItems,
-      RETAILER_INFO: retailerInfo[0] || null,
-      PAYMENT_IMAGE: orderResult[0].PAYMENT_IMAGE
+      RETAILER_INFO: retailer,
+      EMPLOYEE_INFO: employeeInfo,
+      PAYMENT_IMAGE: orderRow.PAYMENT_IMAGE,
+      INVOICE_URL: publicMediaUrl(invoiceUrl, 'invoice') || invoiceUrl
     };
 
     res.json({
@@ -1057,10 +1571,16 @@ const editRetailer = async (req, res) => {
       updateValues.push(RET_EMAIL_ID);
     }
     
-    // Handle profile image upload
+    // Handle shop photo upload (RET_PHOTO)
     if (req.uploadedFile) {
       updateFields.push('RET_PHOTO = ?');
       updateValues.push(req.uploadedFile.filename);
+    }
+
+    // Handle retail owner photo upload
+    if (req.uploadedOwnerFile) {
+      updateFields.push('RET_OWNER_PHOTO = ?');
+      updateValues.push(req.uploadedOwnerFile.filename);
     }
     
     if (RET_COUNTRY !== undefined) {
@@ -1136,10 +1656,14 @@ const editRetailer = async (req, res) => {
       WHERE RET_ID = ?
     `, [retailerId]);
 
-    // Add photo URL if photo exists
+    // Add photo URLs if photos exist
     const retailerData = updatedRetailer[0];
     if (retailerData.RET_PHOTO) {
-      retailerData.RET_PHOTO_URL = `http://localhost:3000/uploads/retailers/profiles/${retailerData.RET_PHOTO}`;
+      retailerData.RET_PHOTO_URL = publicMediaUrl(retailerData.RET_PHOTO, 'retailers/profiles');
+    }
+    if (retailerData.RET_OWNER_PHOTO) {
+      retailerData.RET_OWNER_PHOTO_URL = publicMediaUrl(retailerData.RET_OWNER_PHOTO, 'retailers/profiles');
+      retailerData.RET_OWNER_PHOTO = publicMediaUrl(retailerData.RET_OWNER_PHOTO, 'retailers/profiles') || retailerData.RET_OWNER_PHOTO;
     }
 
     res.json({
@@ -1148,7 +1672,11 @@ const editRetailer = async (req, res) => {
       data: retailerData,
       uploadedFile: req.uploadedFile ? {
         filename: req.uploadedFile.filename,
-        url: `http://localhost:3000/uploads/retailers/profiles/${req.uploadedFile.filename}`
+        url: publicMediaUrl(req.uploadedFile.filename, 'retailers/profiles')
+      } : null,
+      uploadedOwnerFile: req.uploadedOwnerFile ? {
+        filename: req.uploadedOwnerFile.filename,
+        url: publicMediaUrl(req.uploadedOwnerFile.filename, 'retailers/profiles')
       } : null,
       updated_by: req.user.USERNAME,
       updated_fields: updateFields.length - 2 // Exclude UPDATED_DATE and UPDATED_BY from count
@@ -1193,6 +1721,80 @@ const getSingleRetailer = async (req, res) => {
   }
 };
 
+const resetRetailerPassword = async (req, res) => {
+  try {
+    const { retailerId } = req.params;
+    const defaultPassword = '123456';
+
+    const [retailers] = await db.promise().query(
+      `SELECT RET_ID, RET_NAME, RET_SHOP_NAME, RET_MOBILE_NO
+       FROM retailer_info
+       WHERE RET_ID = ?
+       LIMIT 1`,
+      [retailerId]
+    );
+
+    if (retailers.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Retailer not found'
+      });
+    }
+
+    const retailer = retailers[0];
+    const mobile = String(retailer.RET_MOBILE_NO || '').replace(/[^\d]/g, '');
+    if (!mobile) {
+      return res.status(400).json({
+        success: false,
+        message: 'Retailer mobile number is missing'
+      });
+    }
+
+    const [users] = await db.promise().query(
+      `SELECT USER_ID, USERNAME, MOBILE, USER_TYPE, ISACTIVE
+       FROM user_info
+       WHERE MOBILE = ?
+       LIMIT 1`,
+      [mobile]
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Retailer login account not found for this mobile number'
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(defaultPassword, 10);
+    await db.promise().query(
+      `UPDATE user_info
+       SET PASSWORD = ?, UPDATED_DATE = NOW(), UPDATED_BY = ?
+       WHERE USER_ID = ?`,
+      [hashedPassword, req.user?.USERNAME || 'admin', users[0].USER_ID]
+    );
+
+    res.json({
+      success: true,
+      message: 'Retailer password reset to default successfully',
+      data: {
+        retailer_id: retailer.RET_ID,
+        retailer_name: retailer.RET_NAME,
+        shop_name: retailer.RET_SHOP_NAME,
+        mobile: users[0].MOBILE,
+        user_id: users[0].USER_ID,
+        default_password: defaultPassword,
+      }
+    });
+  } catch (error) {
+    console.error('Reset retailer password error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error resetting retailer password',
+      error: error.message
+    });
+  }
+};
+
 // Add admin search orders function
 const searchOrders = async (req, res) => {
   try {
@@ -1221,10 +1823,14 @@ const searchOrders = async (req, res) => {
         co.CO_CUST_NAME as CUSTOMER_NAME,
         u.EMAIL as CUSTOMER_EMAIL,
         co.CO_CUST_MOBILE as CUSTOMER_MOBILE,
+        r.RET_ID,
+        r.RET_SHOP_NAME,
+        r.RET_PHOTO,
         COUNT(cod.COD_ID) as TOTAL_ITEMS,
         SUM(cod.COD_QTY) as TOTAL_QUANTITY
       FROM cust_order co 
       LEFT JOIN user_info u ON co.CO_CUST_MOBILE = u.MOBILE
+      LEFT JOIN retailer_info r ON r.RET_MOBILE_NO = co.CO_CUST_MOBILE AND r.RET_DEL_STATUS = 'active'
       LEFT JOIN cust_order_details cod ON co.CO_ID = cod.COD_CO_ID
       WHERE co.CO_NO LIKE ? 
          OR co.CO_CUST_MOBILE LIKE ?
@@ -1241,10 +1847,14 @@ const searchOrders = async (req, res) => {
       LIMIT 50
     `, [`%${query}%`, `%${query}%`, query, query, `${query}%`, `${query}%`]);
 
+    const mappedOrders = (await attachOrderItemTotals(orders)).map((order) => ({
+      ...order,
+      RET_PHOTO: publicMediaUrl(order.RET_PHOTO, 'retailers/profiles') || order.RET_PHOTO,
+    }));
     res.json({
       success: true,
-      data: orders,
-      count: orders.length,
+      data: mappedOrders,
+      count: mappedOrders.length,
       filters: {
         query: query
       }
@@ -1263,16 +1873,21 @@ const searchOrders = async (req, res) => {
 const fetchEmployees = async (req, res) => {
   try {
     const [employees] = await db.promise().query(
-      `SELECT USER_ID, USERNAME, EMAIL, MOBILE, CITY, PROVINCE, ADDRESS, 
+      `SELECT USER_ID, USERNAME, EMAIL, MOBILE, CITY, PROVINCE, ADDRESS, PHOTO,
       CREATED_DATE, UPDATED_DATE, USER_TYPE, ISACTIVE 
       FROM user_info 
       WHERE USER_TYPE = 'employee' AND ISACTIVE = 'Y'
       ORDER BY CREATED_DATE DESC`
     );
 
+    const employeesWithPhotos = employees.map((employee) => ({
+      ...employee,
+      photo_url: publicMediaUrl(employee.PHOTO, 'users/profiles') || null,
+    }));
+
     res.status(200).json({
       success: true,
-      data: employees,
+      data: employeesWithPhotos,
       message: 'Employees fetched successfully'
     });
   } catch (error) {
@@ -1324,7 +1939,7 @@ const fetchEmployeeOrders = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      data: orders,
+      data: await attachOrderItemTotals(orders),
       message: 'Employee orders fetched successfully'
     });
   } catch (error) {
@@ -1383,9 +1998,15 @@ const getRetailerByPhone = async (req, res) => {
       });
     }
 
+    const retailerData = {
+      ...retailer[0],
+      RET_PHOTO: publicMediaUrl(retailer[0].RET_PHOTO, 'retailers/profiles') || retailer[0].RET_PHOTO,
+      BARCODE_URL: publicMediaUrl(retailer[0].BARCODE_URL, 'retailers/qrcode') || retailer[0].BARCODE_URL,
+    };
+
     res.json({
       success: true,
-      data: retailer[0]
+      data: retailerData
     });
   } catch (error) {
     console.error('Get retailer by phone error:', error);
@@ -1413,6 +2034,7 @@ const createCustomer = async (req, res) => {
       province,
       zip,
       address,
+      storeName,
       // Address fields
       addressDetails,
       addressCity,
@@ -1472,7 +2094,7 @@ const createCustomer = async (req, res) => {
       ) VALUES (
         1, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'customer', 'Y', 1, ?
       )`,
-      [username, customerEmail, mobile, hashedPassword, city, province, zip, address, req.user.USERNAME]
+      [username, customerEmail, mobile, hashedPassword, city, province, zip, address, auditActor(req.user)]
     );
 
     const userId = userResult.insertId;
@@ -1543,17 +2165,18 @@ const createCustomer = async (req, res) => {
     // Insert retailer profile
     await connection.query(
       `INSERT INTO retailer_info (
-        RET_CODE, RET_TYPE, RET_NAME, RET_MOBILE_NO, RET_ADDRESS, RET_PIN_CODE, 
+        RET_CODE, RET_TYPE, RET_NAME, RET_SHOP_NAME, RET_MOBILE_NO, RET_ADDRESS, RET_PIN_CODE, 
         RET_EMAIL_ID, RET_PHOTO, RET_COUNTRY, RET_STATE, RET_CITY, 
         RET_LAT, RET_LONG, RET_DEL_STATUS, CREATED_DATE, UPDATED_DATE, 
         CREATED_BY, UPDATED_BY, BARCODE_URL
       ) VALUES (
-        ?, 'Grocery', ?, ?, ?, ?, ?, 'default-photo.jpg', ?, ?, ?, 
+        ?, 'Grocery', ?, ?, ?, ?, ?, ?, 'default-photo.jpg', ?, ?, ?, 
         ?, ?, 'active', NOW(), NOW(), ?, ?, ?
       )`,
       [
         retCode,
         username,
+        storeName || username,
         mobile,
         addressDetails || address || 'Not provided',
         addressPincode || zip || 0,
@@ -1565,10 +2188,11 @@ const createCustomer = async (req, res) => {
         long || null,
         req.user.USERNAME,
         req.user.USERNAME,
-        qrFileName
+        qrFileName ? `/uploads/retailers/qrcode/${qrFileName}` : null
       ]
     );
 
+    await markLeadsConvertedByMobile(connection, mobile);
     await connection.commit();
 
     // Get created customer details
@@ -1590,7 +2214,7 @@ const createCustomer = async (req, res) => {
       success: true,
       message: 'Customer and retailer profile created successfully by admin',
       data: {
-        customer: customerDetails[0],
+        customer: omitPassword(customerDetails[0]),
         addresses: addresses,
         createdBy: req.user.USERNAME,
         defaultPassword: password
@@ -1625,6 +2249,7 @@ const createCustomerWithMultipleAddresses = async (req, res) => {
       province,
       zip,
       address,
+      storeName,
       addresses = [], // Array of address objects
       // Retailer location fields
       lat,
@@ -1676,7 +2301,7 @@ const createCustomerWithMultipleAddresses = async (req, res) => {
       ) VALUES (
         1, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'customer', 'Y', 1, ?
       )`,
-      [username, customerEmail, mobile, hashedPassword, city, province, zip, address, req.user.USERNAME]
+      [username, customerEmail, mobile, hashedPassword, city, province, zip, address, auditActor(req.user)]
     );
 
     const userId = userResult.insertId;
@@ -1763,17 +2388,18 @@ const createCustomerWithMultipleAddresses = async (req, res) => {
     // Insert retailer profile
     await connection.query(
       `INSERT INTO retailer_info (
-        RET_CODE, RET_TYPE, RET_NAME, RET_MOBILE_NO, RET_ADDRESS, RET_PIN_CODE, 
+        RET_CODE, RET_TYPE, RET_NAME, RET_SHOP_NAME, RET_MOBILE_NO, RET_ADDRESS, RET_PIN_CODE, 
         RET_EMAIL_ID, RET_PHOTO, RET_COUNTRY, RET_STATE, RET_CITY, 
         RET_LAT, RET_LONG, RET_DEL_STATUS, CREATED_DATE, UPDATED_DATE, 
         CREATED_BY, UPDATED_BY, BARCODE_URL
       ) VALUES (
-        ?, 'Grocery', ?, ?, ?, ?, ?, 'default-photo.jpg', ?, ?, ?, 
+        ?, 'Grocery', ?, ?, ?, ?, ?, ?, 'default-photo.jpg', ?, ?, ?, 
         ?, ?, 'active', NOW(), NOW(), ?, ?, ?
       )`,
       [
         retCode,
         username,
+        storeName || username,
         mobile,
         address || 'Not provided',
         zip || 0,
@@ -1785,10 +2411,11 @@ const createCustomerWithMultipleAddresses = async (req, res) => {
         long || null,
         req.user.USERNAME,
         req.user.USERNAME,
-        qrFileName
+        qrFileName ? `/uploads/retailers/qrcode/${qrFileName}` : null
       ]
     );
 
+    await markLeadsConvertedByMobile(connection, mobile);
     await connection.commit();
 
     // Get created customer details
@@ -1810,7 +2437,7 @@ const createCustomerWithMultipleAddresses = async (req, res) => {
       success: true,
       message: 'Customer with multiple addresses and retailer profile created successfully by admin',
       data: {
-        customer: customerDetails[0],
+        customer: omitPassword(customerDetails[0]),
         addresses: customerAddresses,
         createdBy: req.user.USERNAME,
         defaultPassword: password
@@ -1862,7 +2489,7 @@ const getCustomerDetails = async (req, res) => {
     const [orderSummary] = await db.promise().query(
       `SELECT 
         COUNT(*) as total_orders,
-        SUM(CASE WHEN CO_STATUS = 'completed' THEN 1 ELSE 0 END) as completed_orders,
+        SUM(CASE WHEN CO_STATUS IN ('completed', 'delivered') THEN 1 ELSE 0 END) as completed_orders,
         SUM(CASE WHEN CO_STATUS = 'pending' THEN 1 ELSE 0 END) as pending_orders,
         SUM(CASE WHEN CO_STATUS = 'cancelled' THEN 1 ELSE 0 END) as cancelled_orders,
         SUM(CO_TOTAL_AMT) as total_order_value
@@ -1875,7 +2502,7 @@ const getCustomerDetails = async (req, res) => {
       success: true,
       message: 'Customer details fetched successfully',
       data: {
-        customer: customerDetails[0],
+        customer: omitPassword(customerDetails[0]),
         addresses: addresses,
         orderSummary: orderSummary[0] || {
           total_orders: 0,
@@ -2051,7 +2678,7 @@ const createEmployeeUser = async (req, res) => {
       )`,
       [
         ulId, username, email, mobile, hashedPassword, city, province, zip, address,
-        photo, fcmToken, req.user.USERNAME, req.user.USERNAME
+        photo, fcmToken, auditActor(req.user), auditActor(req.user)
       ]
     );
 
@@ -2157,7 +2784,7 @@ const createAdminUser = async (req, res) => {
       )`,
       [
         ulId, username, email, mobile, hashedPassword, city, province, zip, address,
-        photo, fcmToken, req.user.USERNAME, req.user.USERNAME
+        photo, fcmToken, auditActor(req.user), auditActor(req.user)
       ]
     );
 
@@ -2204,7 +2831,7 @@ const getUserDetails = async (req, res) => {
               ADDRESS, PHOTO, FCM_TOKEN, CREATED_DATE, CREATED_BY, UPDATED_DATE, 
               UPDATED_BY, USER_TYPE, ISACTIVE, is_otp_verify
        FROM user_info 
-       WHERE USER_ID = ? AND USER_TYPE IN ('admin', 'employee') AND ISACTIVE = 'Y'`,
+       WHERE USER_ID = ? AND USER_TYPE IN ('admin', 'employee')`,
       [userId]
     );
 
@@ -2216,34 +2843,45 @@ const getUserDetails = async (req, res) => {
     }
 
     const user = userDetails[0];
+    user.photo_url = publicMediaUrl(user.PHOTO, 'users/profiles') || null;
 
-    // Get additional statistics for employees
+    // Get additional statistics for employees (best-effort; never block details)
     let employeeStats = null;
     if (user.USER_TYPE === 'employee') {
-      const [orderStats] = await db.promise().query(
-        `SELECT 
-          COUNT(CASE WHEN CO_TYPE = 'employee' THEN 1 END) as orders_created,
-          SUM(CASE WHEN CO_TYPE = 'employee' THEN CO_TOTAL_AMT ELSE 0 END) as total_sales_value
-         FROM cust_order 
-         WHERE CREATED_BY = ?`,
-        [user.USERNAME]
-      );
+      try {
+        const [orderStats] = await db.promise().query(
+          `SELECT 
+            COUNT(CASE WHEN CO_TYPE = 'employee' THEN 1 END) as orders_created,
+            SUM(CASE WHEN CO_TYPE = 'employee' THEN CO_TOTAL_AMT ELSE 0 END) as total_sales_value
+           FROM cust_order 
+           WHERE CREATED_BY = ? OR CREATED_BY = ?`,
+          [user.USER_ID, user.USERNAME]
+        );
 
-      const [dwrStats] = await db.promise().query(
-        `SELECT 
-          COUNT(*) as total_dwr_entries,
-          COUNT(CASE WHEN DWR_STATUS = 'approved' THEN 1 END) as completed_days
-         FROM dwr_detail 
-         WHERE DWR_EMP_ID = ? AND DEL_STATUS = 0`,
-        [userId]
-      );
+        const [dwrStats] = await db.promise().query(
+          `SELECT 
+            COUNT(*) as total_dwr_entries,
+            COUNT(CASE WHEN DWR_STATUS = 'approved' THEN 1 END) as completed_days
+           FROM dwr_detail 
+           WHERE DWR_EMP_ID = ? AND DEL_STATUS = 0`,
+          [userId]
+        );
 
-      employeeStats = {
-        orders_created: orderStats[0]?.orders_created || 0,
-        total_sales_value: orderStats[0]?.total_sales_value || 0,
-        total_dwr_entries: dwrStats[0]?.total_dwr_entries || 0,
-        completed_days: dwrStats[0]?.completed_days || 0
-      };
+        employeeStats = {
+          orders_created: orderStats[0]?.orders_created || 0,
+          total_sales_value: Number(orderStats[0]?.total_sales_value) || 0,
+          total_dwr_entries: dwrStats[0]?.total_dwr_entries || 0,
+          completed_days: dwrStats[0]?.completed_days || 0
+        };
+      } catch (statsError) {
+        console.error('Employee stats error:', statsError);
+        employeeStats = {
+          orders_created: 0,
+          total_sales_value: 0,
+          total_dwr_entries: 0,
+          completed_days: 0
+        };
+      }
     }
 
     res.json({
@@ -2265,18 +2903,14 @@ const getUserDetails = async (req, res) => {
   }
 };
 
-// Search Admin/Employee Users
+// Search Admin/Employee Users (empty query returns full admin/employee list)
 const searchAdminEmployeeUsers = async (req, res) => {
   try {
-    const { query, userType, page = 1, limit = 10 } = req.query;
-    const offset = (page - 1) * limit;
-
-    if (!query) {
-      return res.status(400).json({
-        success: false,
-        message: 'Search query is required'
-      });
-    }
+    const { query = '', userType, isActive, page = 1, limit = 10 } = req.query;
+    const pageNum = parseInt(page, 10) || 1;
+    const limitNum = parseInt(limit, 10) || 10;
+    const offset = (pageNum - 1) * limitNum;
+    const searchTerm = String(query).trim();
 
     // Build WHERE clause for user type filter
     let userTypeFilter = '';
@@ -2290,63 +2924,74 @@ const searchAdminEmployeeUsers = async (req, res) => {
       queryParams.push('admin', 'employee');
     }
 
-    // Search users by name, email, mobile, or address
-    const searchParams = [
-      `%${query}%`, `%${query}%`, `%${query}%`, `%${query}%`, `%${query}%`
-    ];
+    let statusFilter = '';
+    if (isActive && ['Y', 'N'].includes(String(isActive).toUpperCase())) {
+      statusFilter = 'AND u.ISACTIVE = ?';
+      queryParams.push(String(isActive).toUpperCase());
+    }
 
-    const [users] = await db.promise().query(
-      `SELECT u.USER_ID, u.UL_ID, u.USERNAME, u.EMAIL, u.MOBILE, u.CITY, 
-              u.PROVINCE, u.ADDRESS, u.CREATED_DATE, u.USER_TYPE, u.ISACTIVE,
-              u.CREATED_BY, u.is_otp_verify
-       FROM user_info u 
-       WHERE u.ISACTIVE = 'Y'
-       ${userTypeFilter}
-       AND (
+    let searchFilter = '';
+    const searchParams = [];
+    if (searchTerm) {
+      searchFilter = `AND (
          u.USERNAME LIKE ? OR 
          u.EMAIL LIKE ? OR 
          u.MOBILE LIKE ? OR 
          u.CITY LIKE ? OR 
          u.ADDRESS LIKE ?
-       )
+       )`;
+      const pattern = `%${searchTerm}%`;
+      searchParams.push(pattern, pattern, pattern, pattern, pattern);
+    }
+
+    const [users] = await db.promise().query(
+      `SELECT u.USER_ID, u.UL_ID, u.USERNAME, u.EMAIL, u.MOBILE, u.CITY, 
+              u.PROVINCE, u.ZIP, u.ADDRESS, u.PHOTO, u.CREATED_DATE, u.UPDATED_DATE,
+              u.USER_TYPE, u.ISACTIVE, u.CREATED_BY, u.UPDATED_BY, u.is_otp_verify
+       FROM user_info u 
+       WHERE 1 = 1
+       ${userTypeFilter}
+       ${statusFilter}
+       ${searchFilter}
        ORDER BY u.CREATED_DATE DESC
        LIMIT ? OFFSET ?`,
-      [...queryParams, ...searchParams, parseInt(limit), offset]
+      [...queryParams, ...searchParams, limitNum, offset]
     );
 
     // Get total count for pagination
     const [countResult] = await db.promise().query(
       `SELECT COUNT(*) as total
        FROM user_info u 
-       WHERE u.ISACTIVE = 'Y'
+       WHERE 1 = 1
        ${userTypeFilter}
-       AND (
-         u.USERNAME LIKE ? OR 
-         u.EMAIL LIKE ? OR 
-         u.MOBILE LIKE ? OR 
-         u.CITY LIKE ? OR 
-         u.ADDRESS LIKE ?
-       )`,
+       ${statusFilter}
+       ${searchFilter}`,
       [...queryParams, ...searchParams]
     );
 
     const totalUsers = countResult[0].total;
-    const totalPages = Math.ceil(totalUsers / limit);
+    const totalPages = Math.max(1, Math.ceil(totalUsers / limitNum));
+    const usersWithPhotos = users.map((user) => ({
+      ...user,
+      photo_url: publicMediaUrl(user.PHOTO, 'users/profiles') || null,
+    }));
 
     res.json({
       success: true,
-      message: 'Admin/Employee users search completed',
+      message: searchTerm
+        ? 'Admin/Employee users search completed'
+        : 'Admin/Employee users fetched successfully',
       data: {
-        users: users,
+        users: usersWithPhotos,
         pagination: {
-          currentPage: parseInt(page),
+          currentPage: pageNum,
           totalPages: totalPages,
           totalUsers: totalUsers,
-          limit: parseInt(limit),
-          hasNext: page < totalPages,
-          hasPrev: page > 1
+          limit: limitNum,
+          hasNext: pageNum < totalPages,
+          hasPrev: pageNum > 1
         },
-        searchQuery: query,
+        searchQuery: searchTerm,
         userTypeFilter: userType || 'all'
       }
     });
@@ -2399,7 +3044,7 @@ const updateUserStatus = async (req, res) => {
     // Update user status
     await db.promise().query(
       'UPDATE user_info SET ISACTIVE = ?, UPDATED_DATE = NOW(), UPDATED_BY = ? WHERE USER_ID = ?',
-      [isActive, req.user.USERNAME, userId]
+      [isActive, auditActor(req.user), userId]
     );
 
     // Get updated user details
@@ -2484,8 +3129,8 @@ const getEmployeeDwrDetails = async (req, res) => {
     const [dwrData] = await db.promise().query(
       `SELECT 
         d.DWR_ID, d.DWR_EMP_ID, d.DWR_NO, d.DWR_DATE, d.DWR_STATUS, d.DWR_EXPENSES,
-        d.DWR_START_STA, d.DWR_END_STA, d.DWR_START_LOC, d.DWR_END_LOC, 
-        d.DWR_REMARKS, d.DWR_SUBMIT, d.DEL_STATUS, d.LAST_USER, d.TIME_STAMP,
+        d.DWR_EXPENSE_STATUS, d.DWR_START_STA, d.DWR_END_STA, d.DWR_START_LOC, d.DWR_END_LOC, 
+        d.DWR_REMARKS, d.DWR_ADMIN_REMARKS, d.DWR_SUBMIT, d.DEL_STATUS, d.LAST_USER, d.TIME_STAMP,
         DATE(d.DWR_DATE) as work_date,
         DATE(d.DWR_SUBMIT) as start_time,
         DATE(d.TIME_STAMP) as end_time,
@@ -2553,9 +3198,11 @@ const getEmployeeDwrDetails = async (req, res) => {
         full_timestamp: record.TIME_STAMP
       },
       expenses: record.DWR_EXPENSES || 0,
+      expense_status: record.DWR_EXPENSE_STATUS || 'pending',
       remarks: record.DWR_REMARKS || '',
+      admin_remarks: record.DWR_ADMIN_REMARKS || '',
       last_updated_by: record.LAST_USER,
-      is_completed: record.DWR_STATUS === 'approved'
+      is_completed: String(record.DWR_STATUS || '').toLowerCase() === 'approved'
     }));
 
     res.json({
@@ -2605,11 +3252,985 @@ const getEmployeeDwrDetails = async (req, res) => {
   }
 };
 
+const getEmployeeDwrRecord = async (req, res) => {
+  try {
+    const { dwrId } = req.params;
+
+    const [dwrRows] = await db.promise().query(
+      `SELECT 
+        d.DWR_ID, d.DWR_EMP_ID, d.DWR_NO, d.DWR_DATE, d.DWR_STATUS, d.DWR_EXPENSES,
+        d.DWR_EXPENSE_STATUS, d.DWR_START_STA, d.DWR_END_STA, d.DWR_START_LOC, d.DWR_END_LOC,
+        d.DWR_REMARKS, d.DWR_ADMIN_REMARKS, d.DWR_APP_BY, d.DWR_APP_DATE,
+        d.DWR_SUBMIT, d.DEL_STATUS, d.LAST_USER, d.TIME_STAMP,
+        DATE(d.DWR_DATE) as work_date,
+        TIME(d.DWR_SUBMIT) as start_time_only,
+        TIME(d.TIME_STAMP) as end_time_only,
+        start_sta.STA_NAME as start_station_name,
+        end_sta.STA_NAME as end_station_name,
+        u.USERNAME as employee_name, u.EMAIL as employee_email, u.MOBILE as employee_mobile, u.PHOTO as employee_photo
+      FROM dwr_detail d
+      LEFT JOIN sta_master start_sta ON d.DWR_START_STA = start_sta.STA_ID AND start_sta.DEL_STATUS = 0
+      LEFT JOIN sta_master end_sta ON d.DWR_END_STA = end_sta.STA_ID AND end_sta.DEL_STATUS = 0
+      LEFT JOIN user_info u ON u.USER_ID = d.DWR_EMP_ID
+      WHERE d.DWR_ID = ? AND d.DEL_STATUS = 0
+      LIMIT 1`,
+      [dwrId]
+    );
+
+    if (dwrRows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'DSR record not found'
+      });
+    }
+
+    const record = dwrRows[0];
+    const workDate = record.work_date;
+    const employeeId = String(record.DWR_EMP_ID);
+
+    // Prefer orders linked through cdwr_detail; fall back to employee orders on that date
+    const [linkedOrderIds] = await db.promise().query(
+      `SELECT DISTINCT CDWR_CUST_ORDER_ID as ORDER_ID
+       FROM cdwr_detail
+       WHERE CDWR_VDWR_ID = ? AND DEL_STATUS = '0' AND CDWR_CUST_ORDER_ID IS NOT NULL`,
+      [dwrId]
+    );
+
+    let orders = [];
+    if (linkedOrderIds.length > 0) {
+      const ids = linkedOrderIds.map((row) => row.ORDER_ID);
+      const [orderRows] = await db.promise().query(
+        `SELECT co.CO_ID as ORDER_ID, co.CO_NO as ORDER_NUMBER, co.CO_CUST_CODE as USER_ID,
+                co.CO_TOTAL_AMT as ORDER_TOTAL, co.CO_STATUS as ORDER_STATUS,
+                co.CO_DELIVERY_ADDRESS as DELIVERY_ADDRESS, co.CO_PAYMENT_MODE as PAYMENT_METHOD,
+                co.CREATED_DATE, co.UPDATED_DATE,
+                co.CO_CUST_NAME as CUSTOMER_NAME, co.CO_CUST_MOBILE as CUSTOMER_MOBILE
+         FROM cust_order co
+         WHERE co.CO_ID IN (?)
+         ORDER BY co.CREATED_DATE DESC`,
+        [ids]
+      );
+      orders = orderRows;
+    } else {
+      const [orderRows] = await db.promise().query(
+        `SELECT co.CO_ID as ORDER_ID, co.CO_NO as ORDER_NUMBER, co.CO_CUST_CODE as USER_ID,
+                co.CO_TOTAL_AMT as ORDER_TOTAL, co.CO_STATUS as ORDER_STATUS,
+                co.CO_DELIVERY_ADDRESS as DELIVERY_ADDRESS, co.CO_PAYMENT_MODE as PAYMENT_METHOD,
+                co.CREATED_DATE, co.UPDATED_DATE,
+                co.CO_CUST_NAME as CUSTOMER_NAME, co.CO_CUST_MOBILE as CUSTOMER_MOBILE
+         FROM cust_order co
+         WHERE co.CREATED_BY = ? AND DATE(co.CREATED_DATE) = ?
+         ORDER BY co.CREATED_DATE DESC`,
+        [employeeId, workDate]
+      );
+      orders = orderRows;
+    }
+
+    orders = await attachOrderItemTotals(orders);
+
+    const salesSummary = {
+      total_orders: orders.length,
+      total_sales: orders.reduce((sum, order) => sum + (Number(order.ORDER_TOTAL) || 0), 0),
+      confirmed_orders: orders.filter((o) => ['confirmed', 'processing', 'shipped', 'delivered'].includes(String(o.ORDER_STATUS || '').toLowerCase())).length,
+      pending_orders: orders.filter((o) => String(o.ORDER_STATUS || '').toLowerCase() === 'pending').length,
+      cancelled_orders: orders.filter((o) => String(o.ORDER_STATUS || '').toLowerCase() === 'cancelled').length,
+      delivered_orders: orders.filter((o) => String(o.ORDER_STATUS || '').toLowerCase() === 'delivered').length,
+    };
+
+    res.json({
+      success: true,
+      message: 'DSR details fetched successfully',
+      data: {
+        dsr: {
+          dwr_id: record.DWR_ID,
+          dwr_number: record.DWR_NO,
+          work_date: record.work_date,
+          status: record.DWR_STATUS,
+          expenses: Number(record.DWR_EXPENSES) || 0,
+          expense_status: record.DWR_EXPENSE_STATUS || 'pending',
+          remarks: record.DWR_REMARKS || '',
+          admin_remarks: record.DWR_ADMIN_REMARKS || '',
+          approved_by: record.DWR_APP_BY || null,
+          approved_date: record.DWR_APP_DATE || null,
+          day_start: {
+            station_id: record.DWR_START_STA,
+            station_name: record.start_station_name || 'Station not found',
+            location: record.DWR_START_LOC,
+            time: record.start_time_only,
+            full_timestamp: record.DWR_SUBMIT
+          },
+          day_end: {
+            station_id: record.DWR_END_STA,
+            station_name: record.end_station_name || (record.DWR_END_STA ? 'Station not found' : null),
+            location: record.DWR_END_LOC,
+            time: record.end_time_only,
+            full_timestamp: record.TIME_STAMP
+          },
+          last_updated_by: record.LAST_USER,
+        },
+        employee: {
+          user_id: record.DWR_EMP_ID,
+          username: record.employee_name,
+          email: record.employee_email,
+          mobile: record.employee_mobile,
+          photo: publicMediaUrl(record.employee_photo, 'users/profiles') || record.employee_photo,
+        },
+        sales_summary: salesSummary,
+        orders,
+      }
+    });
+  } catch (error) {
+    console.error('Get employee DSR record error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching DSR details',
+      error: error.message
+    });
+  }
+};
+
+const updateEmployeeDwrRecord = async (req, res) => {
+  try {
+    const { dwrId } = req.params;
+    const {
+      status,
+      admin_remarks,
+      expenses,
+      expense_status,
+    } = req.body;
+
+    const [existingRows] = await db.promise().query(
+      `SELECT DWR_ID, DWR_STATUS, DWR_EXPENSES, DWR_EXPENSE_STATUS, DWR_ADMIN_REMARKS
+       FROM dwr_detail WHERE DWR_ID = ? AND DEL_STATUS = 0 LIMIT 1`,
+      [dwrId]
+    );
+
+    if (existingRows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'DSR record not found'
+      });
+    }
+
+    const existing = existingRows[0];
+    const updates = [];
+    const params = [];
+
+    const currentDsrStatus = String(existing.DWR_STATUS || '').toLowerCase();
+    const currentExpenseStatus = String(existing.DWR_EXPENSE_STATUS || 'pending').toLowerCase();
+
+    let nextDsrStatus = currentDsrStatus;
+    let nextExpenseStatus = currentExpenseStatus;
+    let statusProvided = false;
+    let expenseStatusProvided = false;
+
+    if (status !== undefined && status !== null && String(status).trim() !== '') {
+      nextDsrStatus = String(status).toLowerCase();
+      statusProvided = true;
+      const validStatuses = ['pending', 'approved', 'rejected', 'draft'];
+      if (!validStatuses.includes(nextDsrStatus)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid DSR status. Valid values: ' + validStatuses.join(', ')
+        });
+      }
+    }
+
+    if (expense_status !== undefined && expense_status !== null && String(expense_status).trim() !== '') {
+      nextExpenseStatus = String(expense_status).toLowerCase();
+      expenseStatusProvided = true;
+      const validExpenseStatuses = ['pending', 'approved', 'rejected'];
+      if (!validExpenseStatuses.includes(nextExpenseStatus)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid expense status. Valid values: ' + validExpenseStatuses.join(', ')
+        });
+      }
+    }
+
+    // DSR can be approved only after expenses are approved
+    if (statusProvided && nextDsrStatus === 'approved' && nextExpenseStatus !== 'approved') {
+      return res.status(400).json({
+        success: false,
+        message: 'Approve the daily expenses before approving the DSR'
+      });
+    }
+
+    // Approved DSR always keeps expense approved (cannot move expense back to pending/rejected)
+    if (nextDsrStatus === 'approved') {
+      nextExpenseStatus = 'approved';
+    }
+
+    // If DSR is already approved, expense cannot be pending/rejected unless DSR is also moved away from approved
+    if (
+      currentDsrStatus === 'approved' &&
+      (!statusProvided || nextDsrStatus === 'approved') &&
+      expenseStatusProvided &&
+      nextExpenseStatus !== 'approved'
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Daily expenses cannot be pending or rejected while the DSR is approved'
+      });
+    }
+
+    if (statusProvided) {
+      updates.push('DWR_STATUS = ?');
+      params.push(nextDsrStatus === 'draft' ? 'Draft' : nextDsrStatus);
+    }
+
+    if (admin_remarks !== undefined) {
+      updates.push('DWR_ADMIN_REMARKS = ?');
+      params.push(admin_remarks == null ? null : String(admin_remarks));
+    }
+
+    if (expenses !== undefined && expenses !== null && String(expenses).trim() !== '') {
+      const amount = Number(expenses);
+      if (Number.isNaN(amount) || amount < 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid expense amount'
+        });
+      }
+      updates.push('DWR_EXPENSES = ?');
+      params.push(amount);
+    }
+
+    if (expenseStatusProvided || (statusProvided && nextDsrStatus === 'approved')) {
+      updates.push('DWR_EXPENSE_STATUS = ?');
+      params.push(nextExpenseStatus);
+    }
+
+    if (statusProvided && nextDsrStatus === 'approved') {
+      updates.push('DWR_APP_BY = ?');
+      params.push(req.user?.USERNAME || 'admin');
+      updates.push('DWR_APP_DATE = NOW()');
+    } else if (statusProvided && nextDsrStatus !== 'approved') {
+      updates.push('DWR_APP_BY = NULL');
+      updates.push('DWR_APP_DATE = NULL');
+    }
+
+    if (updates.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'No fields provided to update'
+      });
+    }
+
+    updates.push('LAST_USER = ?');
+    params.push(req.user?.USERNAME || 'admin');
+    updates.push('TIME_STAMP = NOW()');
+    params.push(dwrId);
+
+    await db.promise().query(
+      `UPDATE dwr_detail SET ${updates.join(', ')} WHERE DWR_ID = ?`,
+      params
+    );
+
+    const [updatedRows] = await db.promise().query(
+      `SELECT DWR_ID, DWR_STATUS, DWR_EXPENSES, DWR_EXPENSE_STATUS, DWR_REMARKS, DWR_ADMIN_REMARKS, DWR_APP_BY, DWR_APP_DATE
+       FROM dwr_detail WHERE DWR_ID = ? LIMIT 1`,
+      [dwrId]
+    );
+
+    res.json({
+      success: true,
+      message: 'DSR updated successfully',
+      data: {
+        dwr_id: updatedRows[0].DWR_ID,
+        status: updatedRows[0].DWR_STATUS,
+        expenses: Number(updatedRows[0].DWR_EXPENSES) || 0,
+        expense_status: updatedRows[0].DWR_EXPENSE_STATUS || 'pending',
+        remarks: updatedRows[0].DWR_REMARKS || '',
+        admin_remarks: updatedRows[0].DWR_ADMIN_REMARKS || '',
+        approved_by: updatedRows[0].DWR_APP_BY || null,
+        approved_date: updatedRows[0].DWR_APP_DATE || null,
+        previous_status: existing.DWR_STATUS,
+      }
+    });
+  } catch (error) {
+    console.error('Update employee DSR record error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating DSR details',
+      error: error.message
+    });
+  }
+};
+
+const updateEmployeeDwrOrdersStatus = async (req, res) => {
+  try {
+    const { dwrId } = req.params;
+    const { action, order_ids: orderIds } = req.body;
+    const normalizedAction = String(action || '').toLowerCase();
+
+    if (!['approve', 'reject'].includes(normalizedAction)) {
+      return res.status(400).json({
+        success: false,
+        message: 'action must be approve or reject'
+      });
+    }
+
+    const nextStatus = normalizedAction === 'approve' ? 'confirmed' : 'cancelled';
+
+    const [dwrRows] = await db.promise().query(
+      `SELECT DWR_ID, DWR_EMP_ID, DATE(DWR_DATE) as work_date
+       FROM dwr_detail WHERE DWR_ID = ? AND DEL_STATUS = 0 LIMIT 1`,
+      [dwrId]
+    );
+
+    if (dwrRows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'DSR record not found'
+      });
+    }
+
+    const dwr = dwrRows[0];
+    let targetOrderIds = Array.isArray(orderIds)
+      ? orderIds.map((id) => Number(id)).filter((id) => !Number.isNaN(id))
+      : [];
+
+    if (targetOrderIds.length === 0) {
+      const [linkedOrderIds] = await db.promise().query(
+        `SELECT DISTINCT CDWR_CUST_ORDER_ID as ORDER_ID
+         FROM cdwr_detail
+         WHERE CDWR_VDWR_ID = ? AND DEL_STATUS = '0' AND CDWR_CUST_ORDER_ID IS NOT NULL`,
+        [dwrId]
+      );
+
+      if (linkedOrderIds.length > 0) {
+        targetOrderIds = linkedOrderIds.map((row) => Number(row.ORDER_ID));
+      } else {
+        const [orderRows] = await db.promise().query(
+          `SELECT CO_ID as ORDER_ID
+           FROM cust_order
+           WHERE CREATED_BY = ? AND DATE(CREATED_DATE) = ?`,
+          [String(dwr.DWR_EMP_ID), dwr.work_date]
+        );
+        targetOrderIds = orderRows.map((row) => Number(row.ORDER_ID));
+      }
+    }
+
+    if (targetOrderIds.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'No orders found for this DSR'
+      });
+    }
+
+    if (nextStatus === 'cancelled') {
+      for (const orderId of targetOrderIds) {
+        const [orderRows] = await db.promise().query(
+          'SELECT CO_ID, CO_STATUS, CREATED_DATE FROM cust_order WHERE CO_ID = ? LIMIT 1',
+          [orderId]
+        );
+        if (orderRows.length === 0) continue;
+        const previousStatus = String(orderRows[0].CO_STATUS || '').toLowerCase();
+        if (previousStatus !== 'cancelled' && previousStatus !== 'delivered') {
+          await restoreProductStock(db.promise(), orderId, orderRows[0].CREATED_DATE);
+        }
+      }
+    }
+
+    await db.promise().query(
+      `UPDATE cust_order
+       SET CO_STATUS = ?, UPDATED_DATE = NOW()
+       WHERE CO_ID IN (?)`,
+      [nextStatus, targetOrderIds]
+    );
+
+    res.json({
+      success: true,
+      message: `Orders ${normalizedAction}d successfully`,
+      data: {
+        updated_count: targetOrderIds.length,
+        order_ids: targetOrderIds,
+        status: nextStatus,
+      }
+    });
+  } catch (error) {
+    console.error('Update DSR orders status error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating DSR orders',
+      error: error.message
+    });
+  }
+};
+
+const getLowStockProducts = async (req, res) => {
+  try {
+    const {
+      page = 1,
+      limit = 10,
+      type = 'all',
+      category,
+      subCategory,
+      sortBy = 'PROD_QOH',
+      sortOrder = 'ASC',
+      search
+    } = req.query;
+
+    const offset = (parseInt(page, 10) - 1) * parseInt(limit, 10);
+    const allowedSort = {
+      PROD_QOH: 'PROD_QOH',
+      PROD_NAME: 'PROD_NAME',
+      PROD_REORDER_LEVEL: 'PROD_REORDER_LEVEL',
+      PROD_ID: 'PROD_ID',
+      PROD_SP: 'PROD_SP',
+      SHORTAGE_QUANTITY: 'SHORTAGE_QUANTITY'
+    };
+    const sortColumn = allowedSort[sortBy] || 'PROD_QOH';
+    const order = String(sortOrder).toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+
+    let where = `WHERE (p.DEL_STATUS IS NULL OR p.DEL_STATUS != 'Y')`;
+    const params = [];
+
+    if (type === 'out_of_stock') {
+      where += ' AND CAST(p.PROD_QOH AS DECIMAL(10,2)) <= 0';
+    } else if (type === 'low_stock') {
+      where += ' AND CAST(p.PROD_QOH AS DECIMAL(10,2)) > 0 AND CAST(p.PROD_QOH AS DECIMAL(10,2)) <= CAST(p.PROD_REORDER_LEVEL AS DECIMAL(10,2))';
+    } else if (type === 'normal') {
+      where += ' AND CAST(p.PROD_QOH AS DECIMAL(10,2)) > CAST(p.PROD_REORDER_LEVEL AS DECIMAL(10,2))';
+    } else if (type !== 'all') {
+      where += ' AND CAST(p.PROD_QOH AS DECIMAL(10,2)) <= CAST(p.PROD_REORDER_LEVEL AS DECIMAL(10,2))';
+    }
+
+    if (category) {
+      where += ' AND p.PROD_CAT_ID = ?';
+      params.push(category);
+    }
+    if (subCategory) {
+      where += ' AND p.PROD_SUB_CAT_ID = ?';
+      params.push(subCategory);
+    }
+    if (search) {
+      where += ' AND (p.PROD_NAME LIKE ? OR p.PROD_CODE LIKE ?)';
+      params.push(`%${search}%`, `%${search}%`);
+    }
+
+    const [products] = await db.promise().query(
+      `SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME,
+              CASE
+                WHEN CAST(p.PROD_QOH AS DECIMAL(10,2)) <= 0 THEN 'OUT_OF_STOCK'
+                WHEN CAST(p.PROD_QOH AS DECIMAL(10,2)) <= CAST(p.PROD_REORDER_LEVEL AS DECIMAL(10,2)) THEN 'LOW_STOCK'
+                ELSE 'NORMAL'
+              END as STOCK_STATUS,
+              GREATEST(CAST(p.PROD_REORDER_LEVEL AS DECIMAL(10,2)) - CAST(p.PROD_QOH AS DECIMAL(10,2)), 0) as SHORTAGE_QUANTITY
+       FROM product_master p
+       LEFT JOIN category c ON p.PROD_CAT_ID = c.CATEGORY_ID
+       LEFT JOIN sub_category sc ON p.PROD_SUB_CAT_ID = sc.SUB_CATEGORY_ID
+       ${where}
+       ORDER BY ${sortColumn} ${order}
+       LIMIT ? OFFSET ?`,
+      [...params, parseInt(limit, 10), offset]
+    );
+
+    const [countResult] = await db.promise().query(
+      `SELECT COUNT(*) as total FROM product_master p ${where}`,
+      params
+    );
+
+    const [stats] = await db.promise().query(`
+      SELECT
+        SUM(CASE WHEN CAST(PROD_QOH AS DECIMAL(10,2)) <= 0 THEN 1 ELSE 0 END) as outOfStockCount,
+        SUM(CASE WHEN CAST(PROD_QOH AS DECIMAL(10,2)) > 0 AND CAST(PROD_QOH AS DECIMAL(10,2)) <= CAST(PROD_REORDER_LEVEL AS DECIMAL(10,2)) THEN 1 ELSE 0 END) as lowStockCount,
+        SUM(CASE WHEN CAST(PROD_QOH AS DECIMAL(10,2)) <= CAST(PROD_REORDER_LEVEL AS DECIMAL(10,2)) THEN 1 ELSE 0 END) as totalLowStockProducts
+      FROM product_master
+      WHERE DEL_STATUS IS NULL OR DEL_STATUS != 'Y'
+    `);
+
+    const [availableCategories] = await db.promise().query(
+      `SELECT CATEGORY_ID as CAT_ID, CATEGORY_NAME as CAT_NAME
+       FROM category
+       WHERE DEL_STATUS IS NULL OR DEL_STATUS != 'Y'
+       ORDER BY CATEGORY_NAME`
+    );
+
+    const total = countResult[0].total;
+    const currentPage = parseInt(page, 10);
+    const pageLimit = parseInt(limit, 10);
+    const totalPages = Math.ceil(total / pageLimit) || 1;
+
+    res.json({
+      success: true,
+      data: {
+        products,
+        statistics: {
+          outOfStockCount: stats[0].outOfStockCount || 0,
+          lowStockCount: stats[0].lowStockCount || 0,
+          totalLowStockProducts: stats[0].totalLowStockProducts || 0
+        },
+        pagination: {
+          currentPage,
+          totalPages,
+          totalProducts: total,
+          limit: pageLimit,
+          hasNext: currentPage < totalPages,
+          hasPrev: currentPage > 1
+        },
+        filters: {
+          type,
+          category: category || null,
+          subCategory: subCategory || null,
+          search: search || null,
+          availableCategories
+        }
+      }
+    });
+  } catch (error) {
+    console.error('Low stock products error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching low stock products',
+      error: error.message
+    });
+  }
+};
+
+const updateProductStock = async (req, res) => {
+  try {
+    const { productId } = req.params;
+    const { PROD_QOH, PROD_REORDER_LEVEL } = req.body;
+
+    if (PROD_QOH === undefined && PROD_REORDER_LEVEL === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: 'At least one field (PROD_QOH or PROD_REORDER_LEVEL) is required'
+      });
+    }
+
+    const [existing] = await db.promise().query(
+      'SELECT PROD_ID FROM product_master WHERE PROD_ID = ?',
+      [productId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
+
+    const fields = [];
+    const values = [];
+    if (PROD_QOH !== undefined) {
+      fields.push('PROD_QOH = ?');
+      values.push(PROD_QOH);
+    }
+    if (PROD_REORDER_LEVEL !== undefined) {
+      fields.push('PROD_REORDER_LEVEL = ?');
+      values.push(PROD_REORDER_LEVEL);
+    }
+    fields.push('UPDATED_BY = ?', 'UPDATED_DATE = NOW()');
+    values.push(req.user.USERNAME, productId);
+
+    await db.promise().query(
+      `UPDATE product_master SET ${fields.join(', ')} WHERE PROD_ID = ?`,
+      values
+    );
+
+    const [updated] = await db.promise().query(
+      'SELECT * FROM product_master WHERE PROD_ID = ?',
+      [productId]
+    );
+
+    res.json({
+      success: true,
+      message: 'Product stock updated successfully',
+      data: updated[0]
+    });
+  } catch (error) {
+    console.error('Update product stock error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating product stock',
+      error: error.message
+    });
+  }
+};
+
+const promoteEmployeeToAdmin = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const [users] = await db.promise().query(
+      `SELECT USER_ID, UL_ID, USERNAME, EMAIL, MOBILE, CITY, PROVINCE, ZIP, ADDRESS, PHOTO, FCM_TOKEN,
+              CREATED_DATE, CREATED_BY, UPDATED_DATE, UPDATED_BY, USER_TYPE, ISACTIVE, is_otp_verify
+       FROM user_info WHERE USER_ID = ? AND USER_TYPE = 'employee'`,
+      [userId]
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Employee not found'
+      });
+    }
+
+    await db.promise().query(
+      `UPDATE user_info SET USER_TYPE = 'admin', UL_ID = 1, UPDATED_BY = ?, UPDATED_DATE = NOW() WHERE USER_ID = ?`,
+      [req.user.USERNAME, userId]
+    );
+
+    const [updated] = await db.promise().query(
+      `SELECT USER_ID, UL_ID, USERNAME, EMAIL, MOBILE, CITY, PROVINCE, ZIP, ADDRESS, PHOTO, FCM_TOKEN,
+              CREATED_DATE, CREATED_BY, UPDATED_DATE, UPDATED_BY, USER_TYPE, ISACTIVE, is_otp_verify
+       FROM user_info WHERE USER_ID = ?`,
+      [userId]
+    );
+
+    res.json({
+      success: true,
+      message: 'Employee promoted to admin successfully',
+      data: {
+        user: updated[0],
+        promotion_details: {
+          previous_role: 'employee',
+          new_role: 'admin',
+          previous_user_level: users[0].UL_ID || 0,
+          new_user_level: 1,
+          promoted_by: req.user.USERNAME,
+          promotion_date: new Date().toISOString()
+        }
+      }
+    });
+  } catch (error) {
+    console.error('Promote employee error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error promoting employee to admin',
+      error: error.message
+    });
+  }
+};
+
+const buildCustomerRetailerQuery = (query, searchOnly = false) => {
+  const {
+    page = 1,
+    limit = 10,
+    userType = 'customer',
+    isActive,
+    city,
+    state,
+    country,
+    retStatus,
+    search
+  } = query;
+
+  const where = ["u.USER_TYPE = ?"];
+  const params = [userType];
+
+  if (isActive) {
+    where.push('u.ISACTIVE = ?');
+    params.push(isActive);
+  }
+  if (city) {
+    where.push('u.CITY = ?');
+    params.push(city);
+  }
+  if (state) {
+    where.push('u.PROVINCE = ?');
+    params.push(state);
+  }
+  if (country) {
+    where.push('(r.RET_COUNTRY = ? OR r.RET_COUNTRY IS NULL)');
+    params.push(country);
+  }
+  if (retStatus) {
+    where.push('r.RET_DEL_STATUS = ?');
+    params.push(retStatus);
+  }
+  if (search) {
+    where.push('(u.USERNAME LIKE ? OR u.EMAIL LIKE ? OR u.MOBILE LIKE ? OR u.CITY LIKE ? OR r.RET_SHOP_NAME LIKE ?)');
+    const like = `%${search}%`;
+    params.push(like, like, like, like, like);
+  }
+  if (searchOnly && !search) {
+    where.push('1 = 0');
+  }
+
+  return { page: parseInt(page, 10), limit: parseInt(limit, 10), where: where.join(' AND '), params, filters: query };
+};
+
+const fetchCustomersWithRetailer = async (req, res, searchOnly = false) => {
+  try {
+    const built = buildCustomerRetailerQuery(searchOnly ? { ...req.query, search: req.query.query || req.query.search } : req.query, searchOnly);
+    const offset = (built.page - 1) * built.limit;
+
+    const selectSql = `
+      SELECT
+        u.USER_ID, u.UL_ID, u.USERNAME, u.EMAIL, u.MOBILE,
+        u.CITY as USER_CITY, u.PROVINCE as USER_PROVINCE, u.ZIP as USER_ZIP, u.ADDRESS as USER_ADDRESS,
+        u.PHOTO as USER_PHOTO, u.FCM_TOKEN, u.CREATED_DATE as USER_CREATED_DATE, u.CREATED_BY as USER_CREATED_BY,
+        u.UPDATED_DATE as USER_UPDATED_DATE, u.UPDATED_BY as USER_UPDATED_BY, u.USER_TYPE, u.ISACTIVE as USER_ISACTIVE, u.is_otp_verify,
+        r.RET_ID, r.RET_CODE, r.RET_TYPE, r.RET_NAME, r.RET_SHOP_NAME, r.RET_MOBILE_NO, r.RET_ADDRESS, r.RET_PIN_CODE,
+        r.RET_EMAIL_ID, r.RET_PHOTO, r.RET_COUNTRY, r.RET_STATE, r.RET_CITY, r.RET_GST_NO, r.RET_LAT, r.RET_LONG,
+        r.RET_DEL_STATUS, r.CREATED_DATE as RET_CREATED_DATE, r.UPDATED_DATE as RET_UPDATED_DATE,
+        r.CREATED_BY as RET_CREATED_BY, r.UPDATED_BY as RET_UPDATED_BY, r.SHOP_OPEN_STATUS, r.BARCODE_URL
+      FROM user_info u
+      LEFT JOIN retailer_info r ON u.MOBILE = r.RET_MOBILE_NO
+      WHERE ${built.where}
+      ORDER BY u.CREATED_DATE DESC
+      LIMIT ? OFFSET ?
+    `;
+
+    const [customers] = await db.promise().query(selectSql, [...built.params, built.limit, offset]);
+    const [countResult] = await db.promise().query(
+      `SELECT COUNT(*) as total FROM user_info u LEFT JOIN retailer_info r ON u.MOBILE = r.RET_MOBILE_NO WHERE ${built.where}`,
+      built.params
+    );
+
+    const total = countResult[0].total;
+    const totalPages = Math.ceil(total / built.limit) || 1;
+
+    res.json({
+      success: true,
+      data: {
+        customers,
+        pagination: {
+          currentPage: built.page,
+          totalPages,
+          totalCustomers: total,
+          limit: built.limit,
+          hasNext: built.page < totalPages,
+          hasPrev: built.page > 1
+        },
+        filters: built.filters,
+        searchQuery: req.query.query || req.query.search || null
+      },
+      accessedBy: req.user.USERNAME,
+      accessedByRole: req.user.USER_TYPE
+    });
+  } catch (error) {
+    console.error('Customers with retailer details error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching customers with retailer details',
+      error: error.message
+    });
+  }
+};
+
+const getCustomersWithRetailerDetails = (req, res) => fetchCustomersWithRetailer(req, res, false);
+const searchCustomersWithRetailerDetails = (req, res) => fetchCustomersWithRetailer(req, res, true);
+
+const updateStoreDetails = async (req, res) => {
+  try {
+    const storeName = String(req.body.storeName || req.body.app_name || '').trim();
+    const storeTagline = String(req.body.storeTagline || req.body.store_tagline || '').trim();
+    const deliveringTime = String(req.body.deliveringTime || req.body.delivering_time || '').trim();
+
+    if (!storeName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Store name is required'
+      });
+    }
+    if (!storeTagline) {
+      return res.status(400).json({
+        success: false,
+        message: 'Store tagline is required'
+      });
+    }
+    if (!deliveringTime) {
+      return res.status(400).json({
+        success: false,
+        message: 'Delivering time is required'
+      });
+    }
+
+    const [existing] = await db.promise().query('SELECT id FROM app_settings LIMIT 1');
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Store settings not found'
+      });
+    }
+
+    await db.promise().query(
+      `UPDATE app_settings SET
+        app_name = ?,
+        store_tagline = ?,
+        delivering_time = ?,
+        updated_at = NOW()
+      WHERE id = ?`,
+      [storeName, storeTagline, deliveringTime, existing[0].id]
+    );
+
+    res.json({
+      success: true,
+      message: 'Store details updated successfully',
+      data: {
+        store_name: storeName,
+        store_tagline: storeTagline,
+        delivering_time: deliveringTime
+      }
+    });
+  } catch (error) {
+    console.error('Update store details error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating store details',
+      error: error.message
+    });
+  }
+};
+
+const updateStoreVisibility = async (req, res) => {
+  try {
+    const toFlag = (value, fallback = 1) => {
+      if (value === undefined || value === null || value === '') return fallback;
+      if (typeof value === 'boolean') return value ? 1 : 0;
+      const normalized = String(value).trim().toLowerCase();
+      if (['1', 'true', 'yes', 'show', 'on'].includes(normalized)) return 1;
+      if (['0', 'false', 'no', 'hide', 'off'].includes(normalized)) return 0;
+      return fallback;
+    };
+
+    const payload = {
+      show_store_category: toFlag(req.body.show_store_category ?? req.body.showStoreCategory),
+      show_store_subcategory: toFlag(req.body.show_store_subcategory ?? req.body.showStoreSubcategory),
+      show_store_brands: toFlag(req.body.show_store_brands ?? req.body.showStoreBrands),
+      show_store_advertisement: toFlag(req.body.show_store_advertisement ?? req.body.showStoreAdvertisement),
+      show_store_details: toFlag(req.body.show_store_details ?? req.body.showStoreDetails),
+    };
+
+    const [existing] = await db.promise().query('SELECT id FROM app_settings LIMIT 1');
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Store settings not found'
+      });
+    }
+
+    await db.promise().query(
+      `UPDATE app_settings SET
+        show_store_category = ?,
+        show_store_subcategory = ?,
+        show_store_brands = ?,
+        show_store_advertisement = ?,
+        show_store_details = ?,
+        updated_at = NOW()
+      WHERE id = ?`,
+      [
+        payload.show_store_category,
+        payload.show_store_subcategory,
+        payload.show_store_brands,
+        payload.show_store_advertisement,
+        payload.show_store_details,
+        existing[0].id
+      ]
+    );
+
+    res.json({
+      success: true,
+      message: 'Store visibility updated successfully',
+      data: {
+        show_store_category: payload.show_store_category === 1,
+        show_store_subcategory: payload.show_store_subcategory === 1,
+        show_store_brands: payload.show_store_brands === 1,
+        show_store_advertisement: payload.show_store_advertisement === 1,
+        show_store_details: payload.show_store_details === 1,
+      }
+    });
+  } catch (error) {
+    console.error('Update store visibility error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating store visibility',
+      error: error.message
+    });
+  }
+};
+
+const addAdvertisement = async (req, res) => {
+  try {
+    const imageUrl = req.uploadedFile?.filename || String(req.body.image_url || req.body.adImage || '').trim() || null;
+    const isShow = toShowFlag(req.body.isShow ?? req.body.is_show, 1);
+    if (!imageUrl) {
+      return res.status(400).json({
+        success: false,
+        message: 'Advertisement image is required'
+      });
+    }
+
+    const [result] = await db.promise().query(
+      'INSERT INTO advertising (image_url, is_show, created_at) VALUES (?, ?, NOW())',
+      [imageUrl, isShow]
+    );
+
+    res.status(201).json({
+      success: true,
+      message: 'Advertisement added successfully',
+      advertisementId: result.insertId,
+      data: {
+        id: result.insertId,
+        image_url: imageUrl,
+        is_show: isShow
+      }
+    });
+  } catch (error) {
+    console.error('Add advertisement error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error adding advertisement',
+      error: error.message
+    });
+  }
+};
+
+const editAdvertisement = async (req, res) => {
+  try {
+    const { advertisementId } = req.params;
+    const isShow = toShowFlag(req.body.isShow ?? req.body.is_show, 1);
+    const [existing] = await db.promise().query(
+      'SELECT id, image_url FROM advertising WHERE id = ?',
+      [advertisementId]
+    );
+
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Advertisement not found'
+      });
+    }
+
+    const imageUrl = req.uploadedFile?.filename || String(req.body.image_url || req.body.adImage || '').trim() || existing[0].image_url;
+
+    await db.promise().query(
+      'UPDATE advertising SET image_url = ?, is_show = ? WHERE id = ?',
+      [imageUrl, isShow, advertisementId]
+    );
+
+    res.json({
+      success: true,
+      message: 'Advertisement updated successfully',
+      data: {
+        id: Number(advertisementId),
+        image_url: imageUrl,
+        is_show: isShow
+      }
+    });
+  } catch (error) {
+    console.error('Edit advertisement error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating advertisement',
+      error: error.message
+    });
+  }
+};
+
 module.exports = {
   addProduct,
   editProduct,
   addCategory,
   editCategory,
+  addSubCategory,
+  editSubCategory,
+  addBrand,
+  editBrand,
+  updateStoreDetails,
+  updateStoreVisibility,
+  addAdvertisement,
+  editAdvertisement,
   fetchUsers,
   searchUsers,
   editUser,
@@ -2619,6 +4240,7 @@ module.exports = {
   addRetailer,
   editRetailer,
   getSingleRetailer,
+  resetRetailerPassword,
   getOrderDetails,
   searchOrders,
   fetchEmployees,
@@ -2633,5 +4255,13 @@ module.exports = {
   getUserDetails,
   searchAdminEmployeeUsers,
   updateUserStatus,
-  getEmployeeDwrDetails
+  getEmployeeDwrDetails,
+  getEmployeeDwrRecord,
+  updateEmployeeDwrRecord,
+  updateEmployeeDwrOrdersStatus,
+  getLowStockProducts,
+  updateProductStock,
+  promoteEmployeeToAdmin,
+  getCustomersWithRetailerDetails,
+  searchCustomersWithRetailerDetails
 }; 

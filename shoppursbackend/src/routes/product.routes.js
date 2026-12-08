@@ -1,6 +1,15 @@
 const express = require('express');
 const router = express.Router();
-const { getProductList, getProductDetails, getProductsUnderCategory, getProductsUnderSubCategory, getProductUnits, searchProducts, getProductIdByBarcode } = require('../controllers/product.controller');
+const {
+  getProductList,
+  getProductDetails,
+  getProductsUnderCategory,
+  getProductsUnderSubCategory,
+  getProductsByBrand,
+  getProductUnits,
+  searchProducts,
+  getProductIdByBarcode
+} = require('../controllers/product.controller');
 const { productImagesUpload } = require('../middleware/upload.middleware');
 const authMiddleware = require('../middleware/auth.middleware');
 
@@ -8,6 +17,7 @@ router.get('/list', authMiddleware, getProductList);
 router.get('/details/:id', authMiddleware, getProductDetails);
 router.get('/category/:categoryId', authMiddleware, getProductsUnderCategory);
 router.get('/subcategory/:subCategoryId', authMiddleware, getProductsUnderSubCategory);
+router.get('/brand/:brandId', authMiddleware, getProductsByBrand);
 router.get('/units/:productId', authMiddleware, getProductUnits);
 router.get('/search', authMiddleware, searchProducts);
 router.post('/get-by-barcode', authMiddleware, getProductIdByBarcode);
@@ -27,7 +37,7 @@ router.post('/upload-images', authMiddleware, productImagesUpload, (req, res) =>
     const uploadedImages = req.uploadedFiles.map(file => ({
       filename: file.filename,
       path: file.path,
-      url: `http://localhost:3000/uploads/products/${file.filename}`,
+      url: `/uploads/products/${file.filename}`,
       originalname: file.originalname,
       size: file.size
     }));

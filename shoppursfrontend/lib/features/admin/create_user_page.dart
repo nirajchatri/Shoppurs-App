@@ -128,14 +128,14 @@ class _CreateUserPageState extends State<CreateUserPage> {
       barrierDismissible: false,
       builder: (BuildContext context) {
         return AlertDialog(
-          title: Row(
+          title: const Row(
             children: [
               Icon(
                 Icons.check_circle,
                 color: Colors.green,
                 size: 28,
               ),
-              const SizedBox(width: 12),
+              SizedBox(width: 12),
               Text(
                 'User Created!',
                 style: TextStyle(
@@ -150,7 +150,7 @@ class _CreateUserPageState extends State<CreateUserPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '${_roleDisplayName} user has been created successfully.',
+                '$_roleDisplayName user has been created successfully.',
                 style: const TextStyle(fontSize: 16),
               ),
               const SizedBox(height: 16),
@@ -319,7 +319,7 @@ class _CreateUserPageState extends State<CreateUserPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Create New ${_roleDisplayName}',
+                      'Create New $_roleDisplayName',
                       style: const TextStyle(
                         fontSize: 24,
                         fontWeight: FontWeight.bold,
@@ -331,7 +331,7 @@ class _CreateUserPageState extends State<CreateUserPage> {
                       'Fill in the details to create a new ${widget.userType} account',
                       style: TextStyle(
                         fontSize: 16,
-                        color: Colors.white.withOpacity(0.9),
+                        color: Colors.white.withValues(alpha: 0.9),
                         height: 1.4,
                       ),
                     ),
@@ -583,7 +583,7 @@ class _CreateUserPageState extends State<CreateUserPage> {
                                 ),
                               )
                             : Text(
-                                'Create ${_roleDisplayName}',
+                                'Create $_roleDisplayName',
                                 style: const TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.bold,

@@ -16,11 +16,18 @@ const {
   getTodayDwr,
   startDay,
   endDay,
+  getEmployeeDwrList,
+  getEmployeeDwrRecordById,
   createCustomerByEmployee,
   createCustomerWithMultipleAddressesByEmployee,
   getCustomerDetailsByEmployee,
   searchCustomersByEmployee
 } = require('../controllers/employee.controller');
+const {
+  getCustomersWithRetailerDetails,
+  searchCustomersWithRetailerDetails
+} = require('../controllers/admin.controller');
+const { getCustomerLeads, searchCustomerLeads } = require('../controllers/customerLead.controller');
 
 // Apply employee middleware to all routes
 router.use(employeeMiddleware);
@@ -41,15 +48,21 @@ router.get('/get-retailer-by-phone/:phone', getRetailerByPhone);
 // STA Master Routes
 router.get('/sta-master', getStaMaster);
 
-// DWR (Daily Work Report) Routes
+// DWR / DSR Routes
 router.get('/dwr/today', getTodayDwr);
 router.post('/dwr/start-day', startDay);
 router.put('/dwr/end-day', endDay);
+router.get('/dwr/list', getEmployeeDwrList);
+router.get('/dwr/:dwrId', getEmployeeDwrRecordById);
 
 // Customer Management Routes
 router.post('/create-customer', createCustomerByEmployee);
 router.post('/create-customer-with-addresses', createCustomerWithMultipleAddressesByEmployee);
 router.get('/get-customer-details/:customerId', getCustomerDetailsByEmployee);
 router.get('/search-customers', searchCustomersByEmployee);
+router.get('/customers-with-retailer-details', getCustomersWithRetailerDetails);
+router.get('/search-customers-with-retailer-details', searchCustomersWithRetailerDetails);
+router.get('/customer-leads', getCustomerLeads);
+router.get('/search-customer-leads', searchCustomerLeads);
 
 module.exports = router; 

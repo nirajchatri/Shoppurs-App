@@ -4,12 +4,12 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'dart:io';
 import '../../models/product_model.dart';
 import '../../models/category_model.dart';
-import '../../models/subcategory_model.dart';
 import '../../models/product_unit.dart';
 import '../../services/product_service.dart';
 import '../../services/category_service.dart';
+import '../../services/brand_service.dart';
 import 'dart:convert';
-import '../../config/api_config.dart';
+import '../../utils/app_utils.dart';
 
 class EditProductPage extends StatefulWidget {
   const EditProductPage({Key? key}) : super(key: key);
@@ -22,6 +22,7 @@ class _EditProductPageState extends State<EditProductPage> {
   final _formKey = GlobalKey<FormState>();
   final ProductService _productService = ProductService();
   final CategoryService _categoryService = CategoryService();
+  final BrandService _brandService = BrandService();
 
   // Controllers for form fields
   final _nameController = TextEditingController();
@@ -56,8 +57,10 @@ class _EditProductPageState extends State<EditProductPage> {
   Product? _product;
   List<Category> _categories = [];
   List<Map<String, dynamic>> _subCategories = [];
+  List<Map<String, dynamic>> _brands = [];
   int? _selectedCategoryId;
   int? _selectedSubCategoryId;
+  int? _selectedBrandId;
   String _isBarcodeAvailable = 'N';
   bool _isLoading = true;
   bool _isLoadingSubcategories = false;
@@ -73,7 +76,7 @@ class _EditProductPageState extends State<EditProductPage> {
   bool _isScanning = false;
 
   // Image removal tracking
-  List<int> _imagesToRemove = [];
+  final List<int> _imagesToRemove = [];
 
   @override
   void didChangeDependencies() {
@@ -86,7 +89,7 @@ class _EditProductPageState extends State<EditProductPage> {
   }
 
   void _initializeForm() async {
-    print('Starting _initializeForm');
+    debugPrint('Starting _initializeForm');
     setState(() {
       _isLoading = true;
       _error = null;
@@ -94,22 +97,35 @@ class _EditProductPageState extends State<EditProductPage> {
 
     try {
       // Pre-populate form with product data first
-      print('Pre-populating form data');
+      debugPrint('Pre-populating form data');
       _populateFormData();
 
-      // Load categories
-      print('Loading categories');
+      final latest = await _productService.getProductDetails(_product!.id, context: context);
+      if (latest['success'] == true && latest['data'] is Product) {
+        _product = latest['data'] as Product;
+        _populateFormData();
+      }
+
+      // Load categories and brands
+      debugPrint('Loading categories');
+      if (!mounted) return;
       final categoriesResult = await _categoryService.getCategories(context: context);
-      
+      if (!mounted) return;
+      final brandsResult = await _brandService.getBrands(context: context, includeHidden: true);
+      if (!mounted) return;
+
       if (categoriesResult['success'] == true) {
         final categories = List<Category>.from(categoriesResult['data'] ?? []);
-        print('Loaded ${categories.length} categories');
+        debugPrint('Loaded ${categories.length} categories');
         
         if (mounted) {
           setState(() {
             _categories = categories;
             _selectedCategoryId = _product!.prodCatId;
-            print('Categories set in state: ${_categories.length}');
+            if (brandsResult['success'] == true) {
+              _brands = List<Map<String, dynamic>>.from(brandsResult['data'] ?? []);
+            }
+            debugPrint('Categories set in state: ${_categories.length}');
           });
 
           // Load initial subcategories
@@ -124,11 +140,11 @@ class _EditProductPageState extends State<EditProductPage> {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          print('Form initialization complete');
+          debugPrint('Form initialization complete');
         });
       }
     } catch (e) {
-      print('Error in _initializeForm: $e');
+      debugPrint('Error in _initializeForm: $e');
       if (mounted) {
         setState(() {
           _error = e.toString();
@@ -139,7 +155,7 @@ class _EditProductPageState extends State<EditProductPage> {
   }
 
   void _populateFormData() {
-    print('Populating form data with product: ${_product!.toJson()}');
+    debugPrint('Populating form data with product: ${_product!.toJson()}');
     _nameController.text = _product!.name;
     _codeController.text = _product!.prodCode ?? '';
     _descController.text = _product!.desc;
@@ -151,13 +167,14 @@ class _EditProductPageState extends State<EditProductPage> {
     _cgstController.text = _product!.prodCgst ?? '';
     _igstController.text = _product!.prodIgst ?? '';
     _sgstController.text = _product!.prodSgst ?? '';
-    _mfgDateController.text = _formatDate(_product!.prodMfgDate);
-    _expiryDateController.text = _formatDate(_product!.prodExpiryDate);
+    _mfgDateController.text = formatDateOnly(_product!.prodMfgDate);
+    _expiryDateController.text = formatDateOnly(_product!.prodExpiryDate);
     _mfgByController.text = _product!.prodMfgBy ?? '';
+    _selectedBrandId = _product!.prodBrandId;
     _existingImage1 = _product!.image1;
     _existingImage2 = _product!.prodImage2;
     _existingImage3 = _product!.prodImage3;
-    _isBarcodeAvailable = _product!.isBarcodeAvailable ?? 'N';
+    _isBarcodeAvailable = normalizeYesNo(_product!.isBarcodeAvailable);
     
     // Initialize barcodes from product data
     try {
@@ -166,60 +183,71 @@ class _EditProductPageState extends State<EditProductPage> {
         _barcodes = _product!.barcodes!.split(',').where((b) => b.trim().isNotEmpty).toList();
       }
     } catch (e) {
-      print('Error loading barcodes: $e');
+      debugPrint('Error loading barcodes: $e');
       _barcodes = [];
     }
     
     // Initialize product units from the existing product
     try {
       if (_product!.units.isNotEmpty) {
-        print('Loading existing product units: ${_product!.units}');
+        debugPrint('Loading existing product units: ${_product!.units}');
         _productUnits = _product!.units.map((unit) => ProductUnit(
-          unitName: unit['PU_PROD_UNIT'] as String,
-          unitValue: unit['PU_PROD_UNIT_VALUE'].toString(),
-          unitRate: unit['PU_PROD_RATE'].toString(),
+          unitName: unitNameOf(unit),
+          unitValue: unitValueOf(unit),
+          unitRate: unitRateOf(unit),
         )).toList();
-        print('Loaded product units: $_productUnits');
+        debugPrint('Loaded product units: $_productUnits');
       }
     } catch (e) {
-      print('Error loading product units: $e');
+      debugPrint('Error loading product units: $e');
       _productUnits = [];
     }
   }
 
-  String _formatDate(String? dateString) {
-    if (dateString == null || dateString.isEmpty) return '';
-    try {
-      final date = DateTime.parse(dateString);
-      return '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
-    } catch (e) {
-      print('Error parsing date: $e');
-      return dateString;
-    }
+  int? _parseId(dynamic value) {
+    if (value == null) return null;
+    if (value is int) return value;
+    return int.tryParse(value.toString());
   }
 
+  bool _hasCategoryId(int? id) {
+    if (id == null) return false;
+    return _categories.any((category) => _parseId(category.id) == id);
+  }
+
+  bool _hasSubCategoryId(int? id) {
+    if (id == null) return false;
+    return _subCategories.any((subCategory) => _parseId(subCategory['SUB_CATEGORY_ID']) == id);
+  }
+
+  int? get _categoryDropdownValue =>
+      _hasCategoryId(_selectedCategoryId) ? _selectedCategoryId : null;
+
+  int? get _subCategoryDropdownValue =>
+      _hasSubCategoryId(_selectedSubCategoryId) ? _selectedSubCategoryId : null;
+
   Future<void> _loadSubCategories(int categoryId) async {
-    print('_loadSubCategories called with categoryId: $categoryId');
+    debugPrint('_loadSubCategories called with categoryId: $categoryId');
     
     if (mounted) {
       setState(() {
         _isLoadingSubcategories = true;
         _subCategories = [];
         _selectedSubCategoryId = null;
-        print('Cleared subcategories state');
+        debugPrint('Cleared subcategories state');
       });
     }
 
     try {
-      print('Fetching subcategories from API');
+      debugPrint('Fetching subcategories from API');
       final result = await _categoryService.getSubCategoriesByCategoryId(categoryId, context: context);
-      print('Received subcategories response: $result');
+      debugPrint('Received subcategories response: $result');
       
       if (mounted) {
         setState(() {
           if (result['success'] == true) {
             final subCategoriesData = result['data'] as List<dynamic>? ?? [];
-            print('Raw subcategories data: $subCategoriesData');
+            debugPrint('Raw subcategories data: $subCategoriesData');
             
             // Handle both SubCategory objects and raw data
             _subCategories = subCategoriesData.map((subCat) {
@@ -247,21 +275,23 @@ class _EditProductPageState extends State<EditProductPage> {
               }
             }).toList();
             
-            // Only set subcategory ID during initial load
+            // Only restore the product subcategory when it exists in the loaded list.
+            // Invalid IDs (for example PROD_SUB_CAT_ID == category ID) crash DropdownButton.
             if (_product?.prodCatId == categoryId) {
-              _selectedSubCategoryId = _product?.prodSubCatId;
+              final productSubCatId = _parseId(_product?.prodSubCatId);
+              _selectedSubCategoryId = _hasSubCategoryId(productSubCatId) ? productSubCatId : null;
             }
-            print('Updated subcategories in state: $_subCategories');
+            debugPrint('Updated subcategories in state: $_subCategories');
           } else {
             _subCategories = [];
-            print('Error from API: ${result['message']}');
+            debugPrint('Error from API: ${result['message']}');
           }
           _isLoadingSubcategories = false;
         });
       }
     } catch (e) {
-      print('Error in _loadSubCategories: $e');
-      print('Error stack trace: ${StackTrace.current}');
+      debugPrint('Error in _loadSubCategories: $e');
+      debugPrint('Error stack trace: ${StackTrace.current}');
       if (mounted) {
         setState(() {
           _isLoadingSubcategories = false;
@@ -274,7 +304,7 @@ class _EditProductPageState extends State<EditProductPage> {
               label: 'Retry',
               textColor: Colors.white,
               onPressed: () {
-                print('Retrying subcategories load');
+                debugPrint('Retrying subcategories load');
                 _loadSubCategories(categoryId);
               },
             ),
@@ -521,7 +551,7 @@ class _EditProductPageState extends State<EditProductPage> {
         'unitRate': unit.unitRate,
       }).toList();
 
-      print('Formatted units for API: $formattedUnits');
+      debugPrint('Formatted units for API: $formattedUnits');
 
       final productData = {
         'prodSubCatId': _selectedSubCategoryId,
@@ -530,8 +560,8 @@ class _EditProductPageState extends State<EditProductPage> {
         'prodDesc': _descController.text.trim(),
         'prodMrp': double.tryParse(_mrpController.text) ?? 0.0,
         'prodSp': double.tryParse(_spController.text) ?? 0.0,
-        'prodReorderLevel': int.tryParse(_reorderLevelController.text) ?? 0,
-        'prodQoh': int.tryParse(_qohController.text) ?? 0,
+        'prodReorderLevel': parseStock(_reorderLevelController.text),
+        'prodQoh': parseStock(_qohController.text),
         'prodHsnCode': _hsnCodeController.text.trim(),
         'prodCgst': double.tryParse(_cgstController.text) ?? 0.0,
         'prodIgst': double.tryParse(_igstController.text) ?? 0.0,
@@ -540,6 +570,7 @@ class _EditProductPageState extends State<EditProductPage> {
         'prodExpiryDate': _expiryDateController.text.isEmpty ? null : _expiryDateController.text,
         'prodMfgBy': _mfgByController.text.trim(),
         'prodCatId': _selectedCategoryId,
+        'prodBrandId': _selectedBrandId?.toString() ?? '',
         'isBarcodeAvailable': _isBarcodeAvailable,
         'productUnits': jsonEncode(formattedUnits),
         'barcodes': jsonEncode(_barcodes),
@@ -551,27 +582,27 @@ class _EditProductPageState extends State<EditProductPage> {
       if (_prodImage2 != null) files['prodImage2'] = _prodImage2!;
       if (_prodImage3 != null) files['prodImage3'] = _prodImage3!;
 
-      print('=== EDIT PRODUCT PAYLOAD DEBUG ===');
-      print('Product ID: ${_product!.id}');
-      print('Product Data:');
+      debugPrint('=== EDIT PRODUCT PAYLOAD DEBUG ===');
+      debugPrint('Product ID: ${_product!.id}');
+      debugPrint('Product Data:');
       productData.forEach((key, value) {
-        print('  $key: $value (${value.runtimeType})');
+        debugPrint('  $key: $value (${value.runtimeType})');
       });
-      print('');
-      print('Formatted Units JSON: ${jsonEncode(formattedUnits)}');
-      print('Barcodes JSON: ${jsonEncode(_barcodes)}');
-      print('');
-      print('Files to upload:');
+      debugPrint('');
+      debugPrint('Formatted Units JSON: ${jsonEncode(formattedUnits)}');
+      debugPrint('Barcodes JSON: ${jsonEncode(_barcodes)}');
+      debugPrint('');
+      debugPrint('Files to upload:');
       files.forEach((key, file) {
-        print('  $key: ${file.path} (${file.lengthSync()} bytes)');
+        debugPrint('  $key: ${file.path} (${file.lengthSync()} bytes)');
       });
-      print('');
-      print('Images to remove: $_imagesToRemove');
-      print('Existing images:');
-      print('  Image1: $_existingImage1');
-      print('  Image2: $_existingImage2');
-      print('  Image3: $_existingImage3');
-      print('=== END PAYLOAD DEBUG ===');
+      debugPrint('');
+      debugPrint('Images to remove: $_imagesToRemove');
+      debugPrint('Existing images:');
+      debugPrint('  Image1: $_existingImage1');
+      debugPrint('  Image2: $_existingImage2');
+      debugPrint('  Image3: $_existingImage3');
+      debugPrint('=== END PAYLOAD DEBUG ===');
 
       final result = await _productService.updateProductWithImages(
         _product!.id, 
@@ -579,8 +610,8 @@ class _EditProductPageState extends State<EditProductPage> {
         files,
         removeImages: _imagesToRemove,
       );
-      print('API Response:');
-      print(result);
+      debugPrint('API Response:');
+      debugPrint('$result');
       
       if (mounted) {
         if (result['success'] == true) {
@@ -601,10 +632,8 @@ class _EditProductPageState extends State<EditProductPage> {
         }
       }
     } catch (e, stackTrace) {
-      print('Error updating product:');
-      print(e);
-      print('Stack trace:');
-      print(stackTrace);
+      debugPrint('Error updating product: $e');
+      debugPrint('Stack trace: $stackTrace');
       
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -792,7 +821,8 @@ class _EditProductPageState extends State<EditProductPage> {
                               }
                             });
                           } else {
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(this.context).showSnackBar(
                               const SnackBar(
                                 content: Text('Please select a valid image file (jpg, png, gif, webp)'),
                                 backgroundColor: Colors.red,
@@ -801,7 +831,8 @@ class _EditProductPageState extends State<EditProductPage> {
                           }
                         }
                       } catch (e) {
-                        ScaffoldMessenger.of(context).showSnackBar(
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(this.context).showSnackBar(
                           SnackBar(
                             content: Text('Error selecting image: $e'),
                             backgroundColor: Colors.red,
@@ -812,7 +843,7 @@ class _EditProductPageState extends State<EditProductPage> {
                     child: Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                        color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: const Column(
@@ -846,6 +877,7 @@ class _EditProductPageState extends State<EditProductPage> {
                           imageQuality: 85,
                           maxWidth: 1920,
                           maxHeight: 1080,
+                          requestFullMetadata: false,
                         );
                         if (image != null) {
                           final extension = image.path.split('.').last.toLowerCase();
@@ -864,7 +896,8 @@ class _EditProductPageState extends State<EditProductPage> {
                               }
                             });
                           } else {
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(this.context).showSnackBar(
                               const SnackBar(
                                 content: Text('Please select a valid image file (jpg, png, gif, webp)'),
                                 backgroundColor: Colors.red,
@@ -873,7 +906,8 @@ class _EditProductPageState extends State<EditProductPage> {
                           }
                         }
                       } catch (e) {
-                        ScaffoldMessenger.of(context).showSnackBar(
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(this.context).showSnackBar(
                           SnackBar(
                             content: Text('Error selecting image: $e'),
                             backgroundColor: Colors.red,
@@ -884,7 +918,7 @@ class _EditProductPageState extends State<EditProductPage> {
                     child: Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                        color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: const Column(
@@ -947,16 +981,16 @@ class _EditProductPageState extends State<EditProductPage> {
                       borderRadius: BorderRadius.circular(12),
                       child: hasNewImage
                           ? Image.file(
-                              imageFile!,
+                              imageFile,
                               width: double.infinity,
                               height: 120,
                               fit: BoxFit.cover,
                             )
                           : Image.network(
-                              _existingImage1!,
+                              mediaUrl(existingImageUrl),
                               fit: BoxFit.cover,
-                              width: 80,
-                              height: 80,
+                              width: double.infinity,
+                              height: 120,
                               errorBuilder: (context, error, stackTrace) => Container(
                                 width: 80,
                                 height: 80,
@@ -1116,7 +1150,7 @@ class _EditProductPageState extends State<EditProductPage> {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
-        child: Container(
+        child: SizedBox(
           height: 400,
           child: Column(
             children: [
@@ -1298,17 +1332,17 @@ class _EditProductPageState extends State<EditProductPage> {
             children: _barcodes.map((barcode) => Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: const Color(0xFF9B1B1B).withOpacity(0.3)),
+                border: Border.all(color: const Color(0xFF9B1B1B).withValues(alpha: 0.3)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
+                  const Icon(
                     Icons.qr_code,
                     size: 16,
-                    color: const Color(0xFF9B1B1B),
+                    color: Color(0xFF9B1B1B),
                   ),
                   const SizedBox(width: 6),
                   Text(
@@ -1341,11 +1375,11 @@ class _EditProductPageState extends State<EditProductPage> {
 
   @override
   Widget build(BuildContext context) {
-    print('Building EditProductPage');
-    print('Current category ID: $_selectedCategoryId');
-    print('Current subcategory ID: $_selectedSubCategoryId');
-    print('Number of categories: ${_categories.length}');
-    print('Number of subcategories: ${_subCategories.length}');
+    debugPrint('Building EditProductPage');
+    debugPrint('Current category ID: $_selectedCategoryId');
+    debugPrint('Current subcategory ID: $_selectedSubCategoryId');
+    debugPrint('Number of categories: ${_categories.length}');
+    debugPrint('Number of subcategories: ${_subCategories.length}');
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -1429,8 +1463,40 @@ class _EditProductPageState extends State<EditProductPage> {
                             ),
                           ),
                           const SizedBox(height: 16),
+                          DropdownButtonFormField<int?>(
+                            value: _brands.any((brand) => parseInt(brand['id']) == _selectedBrandId)
+                                ? _selectedBrandId
+                                : null,
+                            decoration: InputDecoration(
+                              labelText: 'Brand',
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                            ),
+                            items: [
+                              const DropdownMenuItem<int?>(
+                                value: null,
+                                child: Text('No Brand'),
+                              ),
+                              ..._brands.map((brand) {
+                                final id = parseInt(brand['id']);
+                                final name = brand['brand_name']?.toString() ?? 'Brand';
+                                return DropdownMenuItem<int?>(
+                                  value: id,
+                                  child: Text(name),
+                                );
+                              }).where((item) => item.value != null),
+                            ],
+                            onChanged: (value) {
+                              setState(() {
+                                _selectedBrandId = value;
+                              });
+                            },
+                          ),
+                          const SizedBox(height: 16),
                           DropdownButtonFormField<int>(
-                            value: _selectedCategoryId,
+                            value: _categoryDropdownValue,
                             decoration: InputDecoration(
                               labelText: 'Category *',
                               border: OutlineInputBorder(
@@ -1440,18 +1506,17 @@ class _EditProductPageState extends State<EditProductPage> {
                             ),
                             items: _categories.map((category) {
                               try {
-                                print('Creating category dropdown item: id=${category.id}, name=${category.name}');
+                                debugPrint('Creating category dropdown item: id=${category.id}, name=${category.name}');
                                 
-                                // Ensure proper type conversion
-                                final intId = category.id is int ? category.id : int.tryParse(category.id.toString()) ?? 0;
-                                final stringName = category.name?.toString() ?? 'Unknown';
+                                final intId = category.id;
+                                final stringName = category.name;
                                 
                                 return DropdownMenuItem<int>(
                                   value: intId,
                                   child: Text(stringName),
                                 );
                               } catch (e) {
-                                print('Error creating category dropdown item: $e for $category');
+                                debugPrint('Error creating category dropdown item: $e for $category');
                                 return DropdownMenuItem<int>(
                                   value: 0,
                                   child: Text('Error: ${category.toString()}'),
@@ -1459,7 +1524,7 @@ class _EditProductPageState extends State<EditProductPage> {
                               }
                             }).toList(),
                             onChanged: (value) async {
-                              print('Category selected: $value');
+                              debugPrint('Category selected: $value');
                               if (value != null) {
                                 setState(() {
                                   _selectedCategoryId = value;
@@ -1478,7 +1543,7 @@ class _EditProductPageState extends State<EditProductPage> {
                             ))
                           else
                             DropdownButtonFormField<int>(
-                              value: _selectedSubCategoryId,
+                              value: _subCategoryDropdownValue,
                               decoration: InputDecoration(
                                 labelText: 'Sub Category *',
                                 border: OutlineInputBorder(
@@ -1488,7 +1553,7 @@ class _EditProductPageState extends State<EditProductPage> {
                                 enabled: _selectedCategoryId != null,
                               ),
                                                           items: _subCategories.map((subCategory) {
-                              print('Creating subcategory dropdown item: $subCategory');
+                              debugPrint('Creating subcategory dropdown item: $subCategory');
                               try {
                                 final id = subCategory['SUB_CATEGORY_ID'];
                                 final name = subCategory['SUB_CATEGORY_NAME'];
@@ -1497,14 +1562,14 @@ class _EditProductPageState extends State<EditProductPage> {
                                 final intId = id is int ? id : int.tryParse(id.toString()) ?? 0;
                                 final stringName = name?.toString() ?? 'Unknown';
                                 
-                                print('Subcategory ID: $intId (${intId.runtimeType}), Name: $stringName');
+                                debugPrint('Subcategory ID: $intId (${intId.runtimeType}), Name: $stringName');
                                 
                                 return DropdownMenuItem<int>(
                                   value: intId,
                                   child: Text(stringName),
                                 );
                               } catch (e) {
-                                print('Error creating dropdown item: $e for $subCategory');
+                                debugPrint('Error creating dropdown item: $e for $subCategory');
                                 return DropdownMenuItem<int>(
                                   value: 0,
                                   child: Text('Error: ${subCategory.toString()}'),
@@ -1512,7 +1577,7 @@ class _EditProductPageState extends State<EditProductPage> {
                               }
                             }).toList(),
                               onChanged: _selectedCategoryId == null ? null : (value) {
-                                print('Subcategory selected: $value');
+                                debugPrint('Subcategory selected: $value');
                                 if (value != null) {
                                   setState(() {
                                     _selectedSubCategoryId = value;

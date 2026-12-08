@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../services/user_management_service.dart';
-import '../../services/auth_service.dart';
 import '../../models/user_management_model.dart';
+import '../../utils/app_utils.dart';
 import 'create_user_page.dart';
 import 'user_details_page.dart';
 import '../../widgets/error_message_widget.dart';
@@ -16,86 +16,81 @@ class UserManagementPage extends StatefulWidget {
 
 class _UserManagementPageState extends State<UserManagementPage> {
   final UserManagementService _userService = UserManagementService();
-  final AuthService _authService = AuthService();
   final TextEditingController _searchController = TextEditingController();
 
   List<UserManagementUser> _users = [];
   UserSearchPagination? _pagination;
-  bool _isLoading = false;
   bool _isSearching = false;
   String? _error;
-  String? _userRole;
   int _currentPage = 1;
   final int _limit = 10;
   String _searchQuery = '';
   String? _selectedUserType;
-  Set<int> _promotingUsers = {};
+  String? _selectedUserStatus;
+  final Set<int> _promotingUsers = {};
 
   @override
   void initState() {
     super.initState();
-    _loadUserRole();
     _searchController.addListener(_onSearchChanged);
+    _loadUsers(resetPage: true);
   }
 
   @override
   void dispose() {
+    _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadUserRole() async {
-    final user = await _authService.getUser();
-    setState(() {
-      _userRole = user?.role.toLowerCase();
-    });
-  }
-
   void _onSearchChanged() {
-    if (_searchController.text.isEmpty) {
-      setState(() {
-        _searchQuery = '';
-        _users = [];
-        _pagination = null;
-      });
-      return;
-    }
+    final text = _searchController.text.trim();
 
     // Debounce search to avoid too many API calls
     Future.delayed(const Duration(milliseconds: 500), () {
-      if (_searchController.text.isNotEmpty && _searchController.text == _searchQuery) {
-        return; // Query hasn't changed, don't search again
+      if (!mounted) return;
+      if (_searchController.text.trim() != text) {
+        return; // Still typing
       }
-      if (_searchController.text.isNotEmpty) {
-        _performSearch(_searchController.text);
+      if (text == _searchQuery) {
+        return; // Query hasn't changed
       }
+      _loadUsers(query: text, resetPage: true);
     });
   }
 
-  Future<void> _performSearch(String query) async {
-    if (query.trim().isEmpty) return;
+  Future<void> _loadUsers({
+    String? query,
+    bool resetPage = false,
+  }) async {
+    final effectiveQuery = query ?? _searchQuery;
 
     setState(() {
       _isSearching = true;
       _error = null;
-      _searchQuery = query;
-      _currentPage = 1;
+      _searchQuery = effectiveQuery;
+      if (resetPage) {
+        _currentPage = 1;
+      }
     });
 
     try {
       final result = await _userService.searchUsers(
-        query: query,
+        query: effectiveQuery,
         userType: _selectedUserType,
+        isActive: _selectedUserStatus,
         page: _currentPage,
         limit: _limit,
       );
 
+      if (!mounted) return;
       setState(() {
         _users = result.users;
         _pagination = result.pagination;
         _isSearching = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = e.toString();
         _isSearching = false;
@@ -108,7 +103,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
       setState(() {
         _currentPage++;
       });
-      await _performSearch(_searchQuery);
+      await _loadUsers();
     }
   }
 
@@ -117,7 +112,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
       setState(() {
         _currentPage--;
       });
-      await _performSearch(_searchQuery);
+      await _loadUsers();
     }
   }
 
@@ -128,10 +123,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
         builder: (context) => CreateUserPage(userType: userType),
       ),
     ).then((_) {
-      // Refresh search results if we have a query
-      if (_searchQuery.isNotEmpty) {
-        _performSearch(_searchQuery);
-      }
+      _loadUsers(resetPage: true);
     });
   }
 
@@ -151,6 +143,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
       await _userService.updateUserStatus(user.userId, newStatus);
       
       // Show success message
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('User ${newStatus ? 'activated' : 'deactivated'} successfully'),
@@ -158,11 +151,9 @@ class _UserManagementPageState extends State<UserManagementPage> {
         ),
       );
       
-      // Refresh the search results
-      if (_searchQuery.isNotEmpty) {
-        _performSearch(_searchQuery);
-      }
+      _loadUsers();
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error: $e'),
@@ -221,6 +212,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
       final response = await _userService.promoteEmployeeToAdmin(user.userId);
       
       // Show success message
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(response.message),
@@ -229,10 +221,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
         ),
       );
       
-      // Refresh the search results to show the updated user data
-      if (_searchQuery.isNotEmpty) {
-        _performSearch(_searchQuery);
-      }
+      _loadUsers();
       
     } catch (e) {
       String errorMessage = 'Error: $e';
@@ -248,6 +237,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
         errorMessage = 'Error: User not found or inactive.';
       }
       
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(errorMessage),
@@ -264,6 +254,36 @@ class _UserManagementPageState extends State<UserManagementPage> {
 
   String _formatDate(DateTime date) {
     return DateFormat('d MMM yyyy, HH:mm').format(date);
+  }
+
+  Widget _buildListAvatar(UserManagementUser user) {
+    final accent = user.userType == 'admin'
+        ? const Color(0xFF9B1B1B)
+        : const Color(0xFF2196F3);
+    final photo = user.photo;
+    final hasPhoto = photo != null && photo.isNotEmpty;
+    final initial = user.username.isNotEmpty
+        ? user.username[0].toUpperCase()
+        : 'U';
+
+    return CircleAvatar(
+      radius: 25,
+      backgroundColor: accent.withValues(alpha: 0.1),
+      backgroundImage: hasPhoto
+          ? NetworkImage(mediaUrl(photo, folder: 'users/profiles'))
+          : null,
+      onBackgroundImageError: hasPhoto ? (_, __) {} : null,
+      child: hasPhoto
+          ? null
+          : Text(
+              initial,
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: accent,
+              ),
+            ),
+    );
   }
 
   Widget _buildUserCard(UserManagementUser user) {
@@ -283,24 +303,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
             children: [
               Row(
                 children: [
-                  CircleAvatar(
-                    radius: 25,
-                    backgroundColor: user.userType == 'admin' 
-                        ? const Color(0xFF9B1B1B).withOpacity(0.1)
-                        : const Color(0xFF2196F3).withOpacity(0.1),
-                    child: Text(
-                      user.username.isNotEmpty 
-                          ? user.username[0].toUpperCase()
-                          : 'U',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: user.userType == 'admin' 
-                            ? const Color(0xFF9B1B1B)
-                            : const Color(0xFF2196F3),
-                      ),
-                    ),
-                  ),
+                  _buildListAvatar(user),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -331,8 +334,8 @@ class _UserManagementPageState extends State<UserManagementPage> {
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
                           color: user.userType == 'admin' 
-                              ? const Color(0xFF9B1B1B).withOpacity(0.1)
-                              : const Color(0xFF2196F3).withOpacity(0.1),
+                              ? const Color(0xFF9B1B1B).withValues(alpha: 0.1)
+                              : const Color(0xFF2196F3).withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -351,8 +354,8 @@ class _UserManagementPageState extends State<UserManagementPage> {
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
                           color: isActive 
-                              ? Colors.green.withOpacity(0.1)
-                              : Colors.red.withOpacity(0.1),
+                              ? Colors.green.withValues(alpha: 0.1)
+                              : Colors.red.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -496,118 +499,108 @@ class _UserManagementPageState extends State<UserManagementPage> {
   }
 
   Widget _buildEmptyState() {
-    if (_searchQuery.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.search,
-              size: 64,
-              color: Colors.grey.shade400,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Search for Users',
-              style: TextStyle(
-                fontSize: 18,
-                color: Colors.grey.shade600,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Enter a name, email, mobile, or city to find admin and employee users',
-              style: TextStyle(
-                color: Colors.grey.shade500,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      );
-    } else {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.person_search,
-              size: 64,
-              color: Colors.grey.shade400,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'No users found',
-              style: TextStyle(
-                fontSize: 18,
-                color: Colors.grey.shade600,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Try searching with different keywords',
-              style: TextStyle(
-                color: Colors.grey.shade500,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-  }
-
-  Widget _buildCreateUserButtons() {
-    return Container(
-      padding: const EdgeInsets.all(16),
+    return Center(
       child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: () => _navigateToCreateUser('admin'),
-              icon: const Icon(Icons.admin_panel_settings, color: Colors.white),
-              label: const Text(
-                'Create Admin User',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color.fromARGB(255, 236, 140, 4),
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
+          Icon(
+            Icons.person_search,
+            size: 64,
+            color: Colors.grey.shade400,
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'No users found',
+            style: TextStyle(
+              fontSize: 18,
+              color: Colors.grey.shade600,
+              fontWeight: FontWeight.w500,
             ),
           ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: () => _navigateToCreateUser('employee'),
-              icon: const Icon(Icons.person_add, color: Colors.white),
-              label: const Text(
-                'Create Employee User',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF2196F3),
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
+          const SizedBox(height: 8),
+          Text(
+            _searchQuery.isEmpty
+                ? 'Create an admin or employee user to get started'
+                : 'Try searching with different keywords',
+            style: TextStyle(
+              color: Colors.grey.shade500,
             ),
+            textAlign: TextAlign.center,
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildFilterDropdown({
+    required String hint,
+    required String? value,
+    required List<DropdownMenuItem<String?>> items,
+    required ValueChanged<String?> onChanged,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String?>(
+          value: value,
+          isExpanded: true,
+          hint: Text(hint, overflow: TextOverflow.ellipsis),
+          onChanged: onChanged,
+          items: items,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCreateUserButtons() {
+    return Row(
+      children: [
+        Expanded(
+          child: ElevatedButton.icon(
+            onPressed: () => _navigateToCreateUser('admin'),
+            icon: const Icon(Icons.admin_panel_settings, color: Colors.white, size: 18),
+            label: const Text(
+              'Create Admin',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color.fromARGB(255, 236, 140, 4),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: ElevatedButton.icon(
+            onPressed: () => _navigateToCreateUser('employee'),
+            icon: const Icon(Icons.person_add, color: Colors.white, size: 18),
+            label: const Text(
+              'Create Employee',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF2196F3),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -635,76 +628,89 @@ class _UserManagementPageState extends State<UserManagementPage> {
             padding: const EdgeInsets.all(16),
             child: Column(
               children: [
+                TextField(
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    hintText: 'Search users by name, email, mobile, or city...',
+                    hintStyle: TextStyle(color: Colors.grey.shade400),
+                    prefixIcon: const Icon(Icons.search, color: Colors.grey),
+                    suffixIcon: _searchController.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear, color: Colors.grey),
+                            onPressed: () {
+                              _searchController.clear();
+                              _loadUsers(query: '', resetPage: true);
+                            },
+                          )
+                        : null,
+                    filled: true,
+                    fillColor: Colors.white,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 16),
+                  ),
+                ),
+                const SizedBox(height: 12),
                 Row(
                   children: [
                     Expanded(
-                      child: TextField(
-                        controller: _searchController,
-                        decoration: InputDecoration(
-                          hintText: 'Search users by name, email, mobile, or city...',
-                          hintStyle: TextStyle(color: Colors.grey.shade400),
-                          prefixIcon: const Icon(Icons.search, color: Colors.grey),
-                          suffixIcon: _searchController.text.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear, color: Colors.grey),
-                                  onPressed: () {
-                                    _searchController.clear();
-                                    setState(() {
-                                      _searchQuery = '';
-                                      _users = [];
-                                      _pagination = null;
-                                    });
-                                  },
-                                )
-                              : null,
-                          filled: true,
-                          fillColor: Colors.white,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none,
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(vertical: 16),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Container(
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: DropdownButton<String?>(
+                      child: _buildFilterDropdown(
+                        hint: 'User Type',
                         value: _selectedUserType,
-                        hint: const Text('Filter'),
                         onChanged: (value) {
                           setState(() {
                             _selectedUserType = value;
                           });
-                          if (_searchQuery.isNotEmpty) {
-                            _performSearch(_searchQuery);
-                          }
+                          _loadUsers(resetPage: true);
                         },
-                        items: [
-                          const DropdownMenuItem<String?>(
+                        items: const [
+                          DropdownMenuItem<String?>(
                             value: null,
-                            child: Text('All Users'),
+                            child: Text('All Types'),
                           ),
-                          const DropdownMenuItem<String>(
+                          DropdownMenuItem<String>(
                             value: 'admin',
                             child: Text('Admin'),
                           ),
-                          const DropdownMenuItem<String>(
+                          DropdownMenuItem<String>(
                             value: 'employee',
                             child: Text('Employee'),
                           ),
                         ],
-                        underline: const SizedBox.shrink(),
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _buildFilterDropdown(
+                        hint: 'User Status',
+                        value: _selectedUserStatus,
+                        onChanged: (value) {
+                          setState(() {
+                            _selectedUserStatus = value;
+                          });
+                          _loadUsers(resetPage: true);
+                        },
+                        items: const [
+                          DropdownMenuItem<String?>(
+                            value: null,
+                            child: Text('All Status'),
+                          ),
+                          DropdownMenuItem<String>(
+                            value: 'Y',
+                            child: Text('Active'),
+                          ),
+                          DropdownMenuItem<String>(
+                            value: 'N',
+                            child: Text('Inactive'),
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
                 _buildCreateUserButtons(),
               ],
             ),
@@ -719,9 +725,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                       setState(() {
                         _error = null;
                       });
-                      if (_searchQuery.isNotEmpty) {
-                        _performSearch(_searchQuery);
-                      }
+                      _loadUsers(resetPage: true);
                     },
                   )
                 : _isSearching

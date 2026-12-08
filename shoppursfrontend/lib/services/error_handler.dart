@@ -10,11 +10,8 @@ import 'connectivity_service.dart';
 class ErrorHandler {
   static bool _isMaintenancePopupShown = false;
   static bool _isNoInternetPopupShown = false;
-  static BuildContext? _currentContext;
 
-  static void setContext(BuildContext context) {
-    _currentContext = context;
-  }
+  static void setContext(BuildContext context) {}
 
   /// Processes HTTP response and handles errors appropriately
   static Map<String, dynamic> handleHttpResponse(
@@ -30,35 +27,43 @@ class ErrorHandler {
         return decodedBody;
       }
 
+      final bodyMap = decodedBody is Map<String, dynamic>
+          ? decodedBody
+          : <String, dynamic>{};
+      final backendMessage = _extractUserMessage(bodyMap);
+
       // Handle different error status codes
       String userFriendlyMessage;
       switch (response.statusCode) {
         case 400:
-          userFriendlyMessage = _extractUserMessage(decodedBody) ?? 
+          userFriendlyMessage = backendMessage ?? 
               'Invalid request. Please check your input and try again.';
           break;
         case 401:
-          userFriendlyMessage = 'Your session has expired. Please login again.';
-          _handleAuthenticationError(context);
+          userFriendlyMessage = backendMessage ?? 'Your session has expired. Please login again.';
+          if (!_isAuthChallenge(endpoint)) {
+            _handleAuthenticationError(context);
+          }
           break;
         case 403:
-          userFriendlyMessage = 'You don\'t have permission to perform this action.';
+          userFriendlyMessage = backendMessage ?? 'You don\'t have permission to perform this action.';
           break;
         case 404:
-          userFriendlyMessage = 'The requested resource was not found.';
+          userFriendlyMessage = backendMessage ?? 'The requested resource was not found.';
           break;
         case 500:
         case 502:
         case 503:
         case 504:
-          userFriendlyMessage = 'Server is temporarily unavailable. Please try again later.';
+          userFriendlyMessage = backendMessage ?? 'Server is temporarily unavailable. Please try again later.';
           _handleServerUnavailable(context);
           break;
         default:
-          userFriendlyMessage = 'Something went wrong. Please try again.';
+          userFriendlyMessage = backendMessage ?? 'Something went wrong. Please try again.';
       }
 
       return {
+        ...bodyMap,
         'success': false,
         'message': userFriendlyMessage,
         'endpoint': endpoint,
@@ -116,13 +121,16 @@ class ErrorHandler {
       
       if (!connectivityStatus.hasInternet) {
         // No internet connection - show no internet popup
+        if (!context.mounted) return;
         _showNoInternetPopup(context);
       } else {
         // Internet available but server unreachable - show maintenance popup
+        if (!context.mounted) return;
         _showMaintenancePopup(context);
       }
     } catch (e) {
       // If connectivity check fails, assume no internet
+      if (!context.mounted) return;
       _showNoInternetPopup(context);
     }
   }
@@ -207,6 +215,22 @@ class ErrorHandler {
       barrierDismissible: false,
       builder: (BuildContext dialogContext) => const MaintenancePopup(),
     );
+  }
+
+  static bool _isAuthChallenge(String endpoint) {
+    const authPaths = [
+      '/api/auth/login',
+      '/api/auth/signup',
+      '/api/auth/verify-otp',
+      '/api/auth/resend-otp',
+      '/api/auth/reset-password',
+      '/api/auth/verify-otp-password',
+      '/api/auth/request-password-reset',
+      '/api/auth/confirm-otp-for-password',
+      '/api/auth/reset-password-with-phone',
+      '/api/auth/change-password',
+    ];
+    return authPaths.any((path) => endpoint.contains(path));
   }
 
   /// Handles authentication errors (token expiry, etc.)

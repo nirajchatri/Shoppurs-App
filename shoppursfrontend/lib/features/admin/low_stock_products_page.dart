@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../services/admin_service.dart';
-import '../../models/product_model.dart';
 import 'dart:async';
+import '../../utils/app_utils.dart';
 
 class LowStockProductsPage extends StatefulWidget {
   const LowStockProductsPage({Key? key}) : super(key: key);
@@ -18,7 +18,6 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
 
   List<Map<String, dynamic>> _products = [];
   Map<String, dynamic>? _statistics;
-  Map<String, dynamic>? _filters;
   bool _isLoading = true;
   bool _isLoadingMore = false;
   bool _hasMoreData = true;
@@ -26,11 +25,11 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
   bool _isUpdatingStock = false;
 
   // Filter options
-  String _selectedType = 'all';
+  final String _selectedType = 'all';
   String? _selectedCategory;
   String? _selectedSubCategory;
-  String _sortBy = 'PROD_QOH';
-  String _sortOrder = 'ASC';
+  final String _sortBy = 'PROD_QOH';
+  final String _sortOrder = 'ASC';
   int _currentPage = 1;
   final int _limit = 20;
 
@@ -101,7 +100,6 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
           }
           
           _statistics = data['statistics'];
-          _filters = data['filters'];
           _hasMoreData = data['pagination']['hasNext'] ?? false;
           _isLoading = false;
           _isLoadingMore = false;
@@ -111,7 +109,7 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
         throw Exception(result['message'] ?? 'Failed to load products');
       }
     } catch (e) {
-      print('Error loading products: $e');
+      debugPrint('Error loading products: $e');
       setState(() {
         _error = e.toString();
         _isLoading = false;
@@ -173,9 +171,9 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
                 ),
               ),
               const SizedBox(height: 20),
-              Text(
+              const Text(
                 'Edit Stock Levels',
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
                 ),
@@ -283,10 +281,10 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
     String reorderLevelText,
   ) async {
     // Validate inputs
-    final int? newQoh = int.tryParse(qohText);
-    final int? newReorderLevel = int.tryParse(reorderLevelText);
+    final int newQoh = parseStock(qohText, fallback: -1);
+    final int newReorderLevel = parseStock(reorderLevelText, fallback: -1);
     
-    if (newQoh == null || newQoh < 0) {
+    if (newQoh < 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please enter a valid quantity on hand'),
@@ -296,7 +294,7 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
       return;
     }
     
-    if (newReorderLevel == null || newReorderLevel < 0) {
+    if (newReorderLevel < 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please enter a valid reorder level'),
@@ -356,7 +354,7 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
         throw Exception(result['message'] ?? 'Failed to update stock levels');
       }
     } catch (e) {
-      print('Error updating stock: $e');
+      debugPrint('Error updating stock: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -372,241 +370,6 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
         });
       }
     }
-  }
-
-  void _showFilterBottomSheet() {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => DraggableScrollableSheet(
-        initialChildSize: 0.7,
-        maxChildSize: 0.9,
-        minChildSize: 0.5,
-        builder: (context, scrollController) => Container(
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          child: _buildFilterSheet(scrollController),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFilterSheet(ScrollController scrollController) {
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Center(
-            child: Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey[300],
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          const Text(
-            'Filter & Sort',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 20),
-          Expanded(
-            child: ListView(
-              controller: scrollController,
-              children: [
-                // Stock Type Filter
-                const Text(
-                  'Stock Status',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 10),
-                _buildStockTypeChips(),
-                const SizedBox(height: 20),
-                
-                // Sort Options
-                const Text(
-                  'Sort By',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 10),
-                _buildSortOptions(),
-                const SizedBox(height: 20),
-                
-                // Category Filters (if available)
-                if (_filters?['availableCategories'] != null) ...[
-                  const Text(
-                    'Category',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 10),
-                  _buildCategoryDropdown(),
-                  const SizedBox(height: 20),
-                ],
-              ],
-            ),
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () {
-                    setState(() {
-                      _selectedType = 'all';
-                      _selectedCategory = null;
-                      _selectedSubCategory = null;
-                      _sortBy = 'PROD_QOH';
-                      _sortOrder = 'ASC';
-                    });
-                    Navigator.pop(context);
-                    _resetAndRefresh();
-                  },
-                  child: const Text('Reset'),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF9B1B1B),
-                  ),
-                  onPressed: () {
-                    Navigator.pop(context);
-                    _resetAndRefresh();
-                  },
-                  child: const Text('Apply', style: TextStyle(color: Colors.white)),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStockTypeChips() {
-    final types = [
-      {'value': 'all', 'label': 'All Products'},
-      {'value': 'out_of_stock', 'label': 'Out of Stock'},
-      {'value': 'low_stock', 'label': 'Low Stock'},
-    ];
-
-    return Wrap(
-      spacing: 8,
-      children: types.map((type) {
-        final isSelected = _selectedType == type['value'];
-        return FilterChip(
-          selected: isSelected,
-          label: Text(type['label']!),
-          onSelected: (selected) {
-            setState(() {
-              _selectedType = type['value']!;
-            });
-          },
-          selectedColor: const Color(0xFF9B1B1B).withOpacity(0.2),
-          checkmarkColor: const Color(0xFF9B1B1B),
-        );
-      }).toList(),
-    );
-  }
-
-  Widget _buildSortOptions() {
-    final sortOptions = [
-      {'value': 'PROD_QOH', 'label': 'Quantity on Hand'},
-      {'value': 'SHORTAGE_QUANTITY', 'label': 'Shortage Quantity'},
-      {'value': 'PROD_NAME', 'label': 'Product Name'},
-      {'value': 'PROD_SP', 'label': 'Selling Price'},
-    ];
-
-    return Column(
-      children: [
-        DropdownButtonFormField<String>(
-          value: _sortBy,
-          decoration: const InputDecoration(
-            labelText: 'Sort Field',
-            border: OutlineInputBorder(),
-          ),
-          items: sortOptions.map((option) {
-            return DropdownMenuItem(
-              value: option['value'],
-              child: Text(option['label']!),
-            );
-          }).toList(),
-          onChanged: (value) {
-            setState(() {
-              _sortBy = value!;
-            });
-          },
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: RadioListTile<String>(
-                title: const Text('Ascending'),
-                value: 'ASC',
-                groupValue: _sortOrder,
-                onChanged: (value) {
-                  setState(() {
-                    _sortOrder = value!;
-                  });
-                },
-              ),
-            ),
-            Expanded(
-              child: RadioListTile<String>(
-                title: const Text('Descending'),
-                value: 'DESC',
-                groupValue: _sortOrder,
-                onChanged: (value) {
-                  setState(() {
-                    _sortOrder = value!;
-                  });
-                },
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildCategoryDropdown() {
-    final categories = _filters?['availableCategories'] as List? ?? [];
-    
-    return DropdownButtonFormField<String>(
-      value: _selectedCategory,
-      decoration: const InputDecoration(
-        labelText: 'Filter by Category',
-        border: OutlineInputBorder(),
-      ),
-      items: [
-        const DropdownMenuItem(
-          value: null,
-          child: Text('All Categories'),
-        ),
-        ...categories.map((category) {
-          return DropdownMenuItem(
-            value: category['CAT_ID'].toString(),
-            child: Text(category['CAT_NAME'] ?? 'Unknown Category'),
-          );
-        }).toList(),
-      ],
-      onChanged: (value) {
-        setState(() {
-          _selectedCategory = value;
-          _selectedSubCategory = null; // Reset subcategory when category changes
-        });
-      },
-    );
   }
 
   Widget _buildStatisticsCards() {
@@ -651,9 +414,9 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withOpacity(0.3)),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
       ),
       child: Column(
         children: [
@@ -683,8 +446,8 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
 
   Widget _buildProductCard(Map<String, dynamic> product) {
     final stockStatus = product['STOCK_STATUS'] ?? '';
-    final qoh = int.tryParse(product['PROD_QOH']?.toString() ?? '0') ?? 0;
-    final reorderLevel = int.tryParse(product['PROD_REORDER_LEVEL']?.toString() ?? '0') ?? 0;
+    final qoh = parseStock(product['PROD_QOH']);
+    final reorderLevel = parseStock(product['PROD_REORDER_LEVEL']);
     final shortageQty = double.tryParse(product['SHORTAGE_QUANTITY']?.toString() ?? '0') ?? 0;
     
     Color statusColor = Colors.green;
@@ -725,7 +488,7 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: statusColor.withOpacity(0.1),
+                        color: statusColor.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: statusColor),
                       ),
@@ -856,7 +619,7 @@ class _LowStockProductsPageState extends State<LowStockProductsPage> {
               borderRadius: BorderRadius.circular(12),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withOpacity(0.05),
+                  color: Colors.black.withValues(alpha: 0.05),
                   blurRadius: 10,
                   offset: const Offset(0, 2),
                 ),

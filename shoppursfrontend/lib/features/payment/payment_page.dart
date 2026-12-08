@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:typed_data';
 import 'package:http_parser/http_parser.dart' as http_parser;
 import '../../config/api_config.dart';
+import '../../utils/app_utils.dart';
 
 class PaymentPage extends StatefulWidget {
   const PaymentPage({Key? key}) : super(key: key);
@@ -36,7 +37,7 @@ class _PaymentPageState extends State<PaymentPage> {
   Map<String, dynamic>? _bankDetails;
   String? _error;
   dynamic _paymentScreenshot; // File for mobile, XFile for web
-  bool _showImageUpload = false;
+  final bool _showImageUpload = false;
   Uint8List? _webImage; // For web platform
   String? _retailerPhone;
   String? _userRole;
@@ -44,15 +45,13 @@ class _PaymentPageState extends State<PaymentPage> {
   double _orderAmount = 0.0; // Will be fetched from cart
   int _cartItemsCount = 0;
   bool _isLoadingCart = true;
+  int? _selectedAddressId;
 
   @override
   void initState() {
     super.initState();
     _initializeRazorpay();
-    _loadUserRole();
-    _loadBankDetails();
-    _loadRetailerPhone();
-    _fetchCartData(); // Fetch real cart total
+    _bootstrapPaymentPage();
   }
 
   @override
@@ -70,9 +69,9 @@ class _PaymentPageState extends State<PaymentPage> {
   }
 
   void _handlePaymentSuccess(PaymentSuccessResponse response) {
-    print('✅ Payment Success: ${response.paymentId}');
-    print('✅ Order ID: ${response.orderId}');
-    print('✅ Signature: ${response.signature}');
+    debugPrint('✅ Payment Success: ${response.paymentId}');
+    debugPrint('✅ Order ID: ${response.orderId}');
+    debugPrint('✅ Signature: ${response.signature}');
     
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -87,7 +86,7 @@ class _PaymentPageState extends State<PaymentPage> {
   }
 
   void _handlePaymentError(PaymentFailureResponse response) {
-    print('❌ Payment Error: ${response.code} - ${response.message}');
+    debugPrint('❌ Payment Error: ${response.code} - ${response.message}');
     
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -99,7 +98,7 @@ class _PaymentPageState extends State<PaymentPage> {
   }
 
   void _handleExternalWallet(ExternalWalletResponse response) {
-    print('🎯 External Wallet: ${response.walletName}');
+    debugPrint('🎯 External Wallet: ${response.walletName}');
     
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -110,15 +109,22 @@ class _PaymentPageState extends State<PaymentPage> {
     );
   }
 
+  Future<void> _bootstrapPaymentPage() async {
+    await _loadUserRole();
+    await _loadBankDetails();
+    await _loadRetailerPhone();
+    await _fetchCartData();
+  }
+
   Future<void> _loadUserRole() async {
     try {
       final user = await _authService.getUser();
       setState(() {
-        _userRole = user?.role?.toLowerCase();
+        _userRole = user?.role.toLowerCase();
         _currentUser = user?.toJson();
       });
     } catch (e) {
-      print('Error loading user role: $e');
+      debugPrint('Error loading user role: $e');
     }
   }
 
@@ -129,7 +135,7 @@ class _PaymentPageState extends State<PaymentPage> {
         _retailerPhone = phone;
       });
     } catch (e) {
-      print('Error loading retailer phone: $e');
+      debugPrint('Error loading retailer phone: $e');
     }
   }
 
@@ -154,16 +160,17 @@ class _PaymentPageState extends State<PaymentPage> {
       if (data['success'] == true) {
         final cartData = data['data'];
         setState(() {
-          _orderAmount = (cartData['total'] ?? 0).toDouble();
+          _orderAmount = parseDouble(cartData['total']);
           _cartItemsCount = (cartData['items'] as List? ?? []).length;
+          _selectedAddressId = parseInt(cartData['selectedAddress']?['ADDRESS_ID']);
           _isLoadingCart = false;
         });
-        print('✅ Cart total fetched: ₹$_orderAmount (${_cartItemsCount} items)');
+        debugPrint('✅ Cart total fetched: ₹$_orderAmount ($_cartItemsCount items)');
       } else {
         throw Exception(data['message'] ?? 'Failed to fetch cart data');
       }
     } catch (e) {
-      print('❌ Error fetching cart data: $e');
+      debugPrint('❌ Error fetching cart data: $e');
       setState(() {
         _orderAmount = 0.0;
         _cartItemsCount = 0;
@@ -233,7 +240,7 @@ class _PaymentPageState extends State<PaymentPage> {
       final token = await _authService.getToken();
       if (token == null) throw Exception('No authentication token found');
 
-      print('🔄 Creating Razorpay order for ₹$_orderAmount...');
+      debugPrint('🔄 Creating Razorpay order for ₹$_orderAmount...');
       final response = await http.post(
         Uri.parse(ApiConfig.paymentCreateOrder),
         headers: {
@@ -241,31 +248,26 @@ class _PaymentPageState extends State<PaymentPage> {
           'Content-Type': 'application/json',
         },
         body: jsonEncode({
-          'amount': (_orderAmount * 100).toInt(), // Convert to paise
+          'amount': (_orderAmount * 100).round(),
           'currency': 'INR',
           'receipt': 'receipt_${DateTime.now().millisecondsSinceEpoch}',
         }),
       );
 
-      print('📦 Order creation response: ${response.statusCode}');
-      print('📦 Order creation body: ${response.body}');
+      debugPrint('📦 Order creation response: ${response.statusCode}');
+      debugPrint('📦 Order creation body: ${response.body}');
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true) {
-          final orderData = data['data'];
-          print('✅ Razorpay order created: ${orderData['orderId']}');
-          
-          // Open Razorpay with order details
-          _openRazorpay(orderData);
-        } else {
-          throw Exception(data['message'] ?? 'Failed to create payment order');
-        }
+      final data = jsonDecode(response.body);
+      if (response.statusCode == 200 && data['success'] == true) {
+        final orderData = Map<String, dynamic>.from(data['data'] ?? {});
+        debugPrint('✅ Razorpay order created: ${orderData['orderId']}');
+        _openRazorpay(orderData);
       } else {
-        throw Exception('Server error: ${response.statusCode}');
+        throw Exception(data['message'] ?? 'Failed to create payment order');
       }
     } catch (e) {
-      print('❌ Error creating Razorpay order: $e');
+      debugPrint('❌ Error creating Razorpay order: $e');
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to create payment order: $e'),
@@ -280,18 +282,89 @@ class _PaymentPageState extends State<PaymentPage> {
     }
   }
 
+  String _razorpayContact(dynamic mobile) {
+    final digits = (mobile ?? '').toString().replaceAll(RegExp(r'[^\d]'), '');
+    if (digits.length >= 10) return digits.substring(digits.length - 10);
+    return digits;
+  }
+
   void _openRazorpay(Map<String, dynamic> orderData) {
     final user = _currentUser;
     
-    var options = {
-      'key': 'rzp_live_X3RmU39D7glHmZ', // Replace with your Razorpay Key ID
+    final razorpayKey = (orderData['key'] ?? '').toString();
+    final razorpayOrderId = (orderData['orderId'] ?? '').toString();
+    if (razorpayKey.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Online card payments are unavailable. Please use bank transfer or cash on delivery.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    final contact = _razorpayContact(user?['mobile']);
+
+    final options = <String, dynamic>{
+      'key': razorpayKey,
       'amount': orderData['amount'],
       'name': 'Shoppurs Shop',
       'description': 'Online Shopping Payment',
-      'order_id': orderData['orderId'],
       'prefill': {
-        'contact': user?['mobile']?.toString() ?? '',
+        if (contact.isNotEmpty) 'contact': contact,
         'email': user?['email'] ?? '',
+        'method': 'upi',
+      },
+      // Force-enable UPI on Standard Checkout
+      'method': {
+        'upi': true,
+        'card': true,
+        'netbanking': true,
+        'wallet': true,
+      },
+      'config': {
+        'display': {
+          'blocks': {
+            'upi_intent': {
+              'name': 'Pay using UPI Apps',
+              'instruments': [
+                {
+                  'method': 'upi',
+                  'flows': ['intent'],
+                  'apps': [
+                    'google_pay',
+                    'phonepe',
+                    'paytm',
+                    'bhim',
+                  ],
+                },
+              ],
+            },
+            'upi_collect': {
+              'name': 'Pay using UPI ID / QR',
+              'instruments': [
+                {
+                  'method': 'upi',
+                  'flows': ['collect', 'qr'],
+                },
+              ],
+            },
+          },
+          'hide': [
+            {'method': 'emi'},
+            {'method': 'paylater'},
+          ],
+          'sequence': [
+            'block.upi_intent',
+            'block.upi_collect',
+            'block.card',
+            'block.netbanking',
+            'block.wallet',
+          ],
+          'preferences': {
+            'show_default_blocks': true,
+          },
+        },
       },
       'theme': {
         'color': '#9B1B1B'
@@ -311,7 +384,12 @@ class _PaymentPageState extends State<PaymentPage> {
       }
     };
 
-    print('🚀 Opening Razorpay with options: $options');
+    // order_id is required only when backend created a real Razorpay order
+    if (razorpayOrderId.isNotEmpty) {
+      options['order_id'] = razorpayOrderId;
+    }
+
+    debugPrint('🚀 Opening Razorpay with options: $options');
     _razorpay.open(options);
   }
 
@@ -343,18 +421,19 @@ class _PaymentPageState extends State<PaymentPage> {
         'paid_online': 'true',
         'authentication': token,
         'user_id': user.id.toString(),
-        'paymentMethod': 'razorpay',
+        'paymentMethod': 'online',
+        if (_selectedAddressId != null) 'addressId': _selectedAddressId.toString(),
         'razorpay_payment_id': response.paymentId ?? '',
         'razorpay_order_id': response.orderId ?? '',
         'razorpay_signature': response.signature ?? '',
       });
 
-      print('🔄 Placing order after payment...');
+      debugPrint('🔄 Placing order after payment...');
       final streamedResponse = await request.send();
       final responseBody = await http.Response.fromStream(streamedResponse);
       
-      print('📦 Order placement response: ${responseBody.statusCode}');
-      print('📦 Order placement body: ${responseBody.body}');
+      debugPrint('📦 Order placement response: ${responseBody.statusCode}');
+      debugPrint('📦 Order placement body: ${responseBody.body}');
 
       final data = jsonDecode(responseBody.body);
       if (data['success'] == true) {
@@ -395,12 +474,14 @@ class _PaymentPageState extends State<PaymentPage> {
         maxWidth: 800,
         maxHeight: 800,
         preferredCameraDevice: CameraDevice.rear,
+        requestFullMetadata: false,
       );
       
       if (image != null) {
         // Validate file extension
         final extension = image.path.toLowerCase().split('.').last;
         if (!['jpg', 'jpeg', 'png', 'gif'].contains(extension)) {
+          if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text('Please select a valid image file (JPG, PNG, GIF)'),
@@ -415,6 +496,7 @@ class _PaymentPageState extends State<PaymentPage> {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error selecting image: ${e.toString()}'),
@@ -422,12 +504,6 @@ class _PaymentPageState extends State<PaymentPage> {
         ),
       );
     }
-  }
-
-  void _showUploadDialog() {
-    setState(() {
-      _showImageUpload = true;
-    });
   }
 
   Future<void> _placeOrder({required bool isPaidOnline}) async {
@@ -467,9 +543,10 @@ class _PaymentPageState extends State<PaymentPage> {
       }
 
       // Check if user is employee
-      if (user.role.toLowerCase() == 'employee') {
+      final role = user.role.toLowerCase();
+      if (role == 'employee' || role == 'admin') {
         await _placeEmployeeOrder(isPaidOnline: isPaidOnline, token: token);
-      } else if (user.role.toLowerCase() == 'customer') {
+      } else if (role == 'customer') {
         await _placeCustomerOrder(isPaidOnline: isPaidOnline, token: token, user: user);
       } else {
         throw Exception('Invalid user role for placing orders');
@@ -497,7 +574,7 @@ class _PaymentPageState extends State<PaymentPage> {
       throw Exception('No retailer selected. Please select a retailer first.');
     }
 
-    print('Placing employee order with retailer phone: $_retailerPhone');
+    debugPrint('Placing employee order with retailer phone: $_retailerPhone');
 
     // For employees, only COD is allowed, so we use simple JSON request
     final response = await http.post(
@@ -512,8 +589,8 @@ class _PaymentPageState extends State<PaymentPage> {
       }),
     );
     
-    print('Employee order response status: ${response.statusCode}');
-    print('Employee order response body: ${response.body}');
+    debugPrint('Employee order response status: ${response.statusCode}');
+    debugPrint('Employee order response body: ${response.body}');
 
     final data = jsonDecode(response.body);
     if (data['success'] == true) {
@@ -563,6 +640,7 @@ class _PaymentPageState extends State<PaymentPage> {
       'authentication': token,
       'user_id': user.id.toString(),
       'paymentMethod': isPaidOnline ? 'online' : 'cod',
+      if (_selectedAddressId != null) 'addressId': _selectedAddressId.toString(),
     });
 
     // Add payment screenshot if paid online
@@ -599,21 +677,21 @@ class _PaymentPageState extends State<PaymentPage> {
           );
         }
       } catch (e) {
-        print('Error adding payment image: $e');
+        debugPrint('Error adding payment image: $e');
         throw Exception('Failed to attach payment image: ${e.toString()}');
       }
     }
 
     // Send request
-    print('Sending customer request to: ${request.url}');
-    print('Request fields: ${request.fields}');
-    print('Request files count: ${request.files.length}');
+    debugPrint('Sending customer request to: ${request.url}');
+    debugPrint('Request fields: ${request.fields}');
+    debugPrint('Request files count: ${request.files.length}');
     
     final streamedResponse = await request.send();
     final response = await http.Response.fromStream(streamedResponse);
     
-    print('Customer order response status: ${response.statusCode}');
-    print('Customer order response body: ${response.body}');
+    debugPrint('Customer order response status: ${response.statusCode}');
+    debugPrint('Customer order response body: ${response.body}');
 
     final data = jsonDecode(response.body);
     if (data['success'] == true) {
@@ -684,7 +762,7 @@ class _PaymentPageState extends State<PaymentPage> {
         borderRadius: BorderRadius.circular(12),
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.1),
+            color: Colors.grey.withValues(alpha: 0.1),
             spreadRadius: 1,
             blurRadius: 2,
             offset: const Offset(0, 1),
@@ -769,7 +847,7 @@ class _PaymentPageState extends State<PaymentPage> {
             ),
           if (_paymentScreenshot != null) ...[
             const SizedBox(height: 16),
-            Container(
+            SizedBox(
               width: double.infinity,
               height: 50,
               child: ElevatedButton(
@@ -880,10 +958,10 @@ class _PaymentPageState extends State<PaymentPage> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                    color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: const Color(0xFF9B1B1B).withOpacity(0.3),
+                      color: const Color(0xFF9B1B1B).withValues(alpha: 0.3),
                     ),
                   ),
                   child: Row(
@@ -1014,7 +1092,7 @@ class _PaymentPageState extends State<PaymentPage> {
                               Container(
                                 padding: const EdgeInsets.all(8),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                                  color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                                   shape: BoxShape.circle,
                                 ),
                                 child: const Icon(
@@ -1095,7 +1173,7 @@ class _PaymentPageState extends State<PaymentPage> {
                         borderRadius: BorderRadius.circular(12),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.grey.withOpacity(0.1),
+                            color: Colors.grey.withValues(alpha: 0.1),
                             spreadRadius: 1,
                             blurRadius: 5,
                             offset: const Offset(0, 2),
@@ -1110,7 +1188,7 @@ class _PaymentPageState extends State<PaymentPage> {
                               Container(
                                 padding: const EdgeInsets.all(8),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                                  color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                                   shape: BoxShape.circle,
                                 ),
                                 child: const Icon(

@@ -1,6 +1,4 @@
 import 'package:flutter/material.dart';
-import 'dart:convert';
-import 'package:http/http.dart' as http;
 import 'package:geolocator/geolocator.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../services/order_service.dart';
@@ -10,8 +8,10 @@ import 'package:intl/intl.dart';
 import 'dart:io';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import '../../config/api_config.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:http/http.dart' as http;
+import '../../utils/app_utils.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 class OrderDetailsPage extends StatefulWidget {
   const OrderDetailsPage({Key? key}) : super(key: key);
@@ -33,7 +33,6 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
   User? _user;
   dynamic _deliveryImage; // Changed to dynamic to handle both File and XFile
   bool _showDeliveryConfirmation = false;
-  bool _isGettingLocation = false;
   double? _currentLat;
   double? _currentLong;
 
@@ -53,11 +52,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
         // Load order details after getting user data
         final args = ModalRoute.of(context)?.settings.arguments;
         int? orderId;
-        if (args is Map<String, dynamic> && args['ORDER_ID'] != null) {
-          orderId = args['ORDER_ID'] as int;
-        } else if (args is int) {
-          orderId = args;
-        }
+        orderId = parseRouteId(args);
         if (orderId != null) {
           _fetchOrderDetails(orderId);
         } else {
@@ -83,14 +78,14 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
       _error = '';
     });
     try {
-      if (_user?.role?.toLowerCase() == 'admin') {
+      if (_user?.role.toLowerCase() == 'admin') {
         final data = await _orderService.adminGetOrderDetails(orderId);
         setState(() {
           _order = data;
           _items = data['ORDER_ITEMS'] ?? [];
           _isLoading = false;
         });
-      } else if (_user?.role?.toLowerCase() == 'employee') {
+      } else if (_user?.role.toLowerCase() == 'employee') {
         final data = await _orderService.employeeGetOrderDetails(orderId);
         setState(() {
           _order = data;
@@ -118,7 +113,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
       // Check if location services are enabled
       bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
-        print('Location services are disabled.');
+        debugPrint('Location services are disabled.');
         return {'lat': null, 'long': null};
       }
 
@@ -127,20 +122,20 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
       if (status.isDenied) {
         status = await Permission.location.request();
         if (status.isDenied) {
-          print('Location permission denied');
+          debugPrint('Location permission denied');
           return {'lat': null, 'long': null};
         }
       }
 
       if (status.isPermanentlyDenied) {
-        print('Location permission permanently denied');
+        debugPrint('Location permission permanently denied');
         return {'lat': null, 'long': null};
       }
 
       // Get current position
       Position position = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 10),
+        timeLimit: const Duration(seconds: 10),
       );
 
       return {
@@ -148,7 +143,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
         'long': position.longitude,
       };
     } catch (e) {
-      print('Error getting location: $e');
+      debugPrint('Error getting location: $e');
       return {'lat': null, 'long': null};
     }
   }
@@ -161,6 +156,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
           source: ImageSource.gallery,
           imageQuality: 80,
           maxWidth: 1000,
+          requestFullMetadata: false,
         );
         
         if (image != null && mounted) {
@@ -170,7 +166,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
         }
       } else {
         // Mobile implementation - for employees, only allow camera
-        if (_user?.role?.toLowerCase() == 'employee') {
+        if (_user?.role.toLowerCase() == 'employee') {
           await _pickImageFromSource(ImageSource.camera);
         } else {
           // For other roles, show choice dialog
@@ -206,7 +202,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                   width: 50,
                   height: 50,
                   decoration: BoxDecoration(
-                    color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                    color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                     shape: BoxShape.circle,
                   ),
                   child: const Icon(
@@ -311,7 +307,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
 
   Future<void> _pickImageFromSource(ImageSource source) async {
     try {
-      // Check and request permissions based on source
+      // Camera still needs runtime permission. Gallery uses the system photo
+      // picker and must not request READ_MEDIA_* / storage permissions.
       if (source == ImageSource.camera) {
         final cameraStatus = await Permission.camera.request();
         if (cameraStatus.isDenied || cameraStatus.isPermanentlyDenied) {
@@ -324,42 +321,15 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
           }
           return;
         }
-      } else {
-        // For gallery access
-        PermissionStatus storageStatus;
-        if (Platform.isAndroid) {
-          final androidInfo = await _getAndroidVersion();
-          if (androidInfo >= 33) {
-            // Android 13+ uses granular media permissions
-            storageStatus = await Permission.photos.request();
-          } else {
-            // Older Android versions
-            storageStatus = await Permission.storage.request();
-          }
-        } else {
-          // iOS
-          storageStatus = await Permission.photos.request();
-        }
-
-        if (storageStatus.isDenied || storageStatus.isPermanentlyDenied) {
-          if (mounted) {
-            _showPermissionDialog(
-              'Storage Permission Required',
-              'This app needs storage access to select photos for payment confirmation.',
-              storageStatus == PermissionStatus.permanentlyDenied ? null : (Platform.isAndroid ? Permission.storage : Permission.photos),
-            );
-          }
-          return;
-        }
       }
 
-      // Pick image from the specified source with proper settings
       final XFile? image = await _picker.pickImage(
         source: source,
         imageQuality: 85,
         maxWidth: 1920,
         maxHeight: 1920,
         preferredCameraDevice: CameraDevice.rear,
+        requestFullMetadata: false,
       );
 
       if (image != null && mounted) {
@@ -404,19 +374,6 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
           ),
         );
       }
-    }
-  }
-
-  Future<int> _getAndroidVersion() async {
-    try {
-      if (Platform.isAndroid) {
-        final androidInfo = await Permission.camera.status;
-        // This is a simplified check - in real implementation you might want to use device_info_plus
-        return 30; // Default to API 30 for now
-      }
-      return 0;
-    } catch (e) {
-      return 30; // Default
     }
   }
 
@@ -513,7 +470,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
     if (_order == null) return;
 
     // For employee role only - check if payment image exists
-    if (_user?.role?.toLowerCase() == 'employee') {
+    if (_user?.role.toLowerCase() == 'employee') {
       // If payment image exists, directly mark as delivered
       if (_order!['PAYMENT_IMAGE'] != null && _order!['PAYMENT_IMAGE'].toString().isNotEmpty) {
         await _directMarkAsDelivered();
@@ -537,7 +494,6 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
     try {
       setState(() {
         _isUpdatingStatus = true;
-        _isGettingLocation = true;
       });
 
       // Get current location
@@ -545,7 +501,6 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
       setState(() {
         _currentLat = location['lat'];
         _currentLong = location['long'];
-        _isGettingLocation = false;
       });
 
       final result = await _orderService.employeeUpdateOrderStatusWithLocation(
@@ -579,7 +534,6 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
       if (mounted) {
         setState(() {
           _isUpdatingStatus = false;
-          _isGettingLocation = false;
         });
       }
     }
@@ -600,7 +554,6 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
     try {
       setState(() {
         _isUpdatingStatus = true;
-        _isGettingLocation = true;
       });
 
       // Get current location
@@ -608,17 +561,16 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
       setState(() {
         _currentLat = location['lat'];
         _currentLong = location['long'];
-        _isGettingLocation = false;
       });
 
-      print('Starting delivery confirmation with image upload...');
-      print('Image type: ${_deliveryImage.runtimeType}');
-      print('Location: lat=${_currentLat}, long=${_currentLong}');
+      debugPrint('Starting delivery confirmation with image upload...');
+      debugPrint('Image type: ${_deliveryImage.runtimeType}');
+      debugPrint('Location: lat=$_currentLat, long=$_currentLong');
       
       if (kIsWeb) {
-        print('Web upload - Image name: ${_deliveryImage.name}');
+        debugPrint('Web upload - Image name: ${_deliveryImage.name}');
       } else {
-        print('Mobile upload - Image path: ${_deliveryImage.path}');
+        debugPrint('Mobile upload - Image path: ${_deliveryImage.path}');
       }
 
       // Update order status with payment image and location
@@ -630,7 +582,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
         long: _currentLong,
       );
 
-      print('Upload successful: ${result.toString()}');
+      debugPrint('Upload successful: ${result.toString()}');
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -646,7 +598,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
         });
       }
     } catch (e) {
-      print('Upload failed with error: $e');
+      debugPrint('Upload failed with error: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -659,14 +611,13 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
       if (mounted) {
         setState(() {
           _isUpdatingStatus = false;
-          _isGettingLocation = false;
         });
       }
     }
   }
 
   String _formatDate(String dateStr) {
-    final date = DateTime.parse(dateStr);
+    final date = parseDateTime(dateStr);
     final formatter = DateFormat('hh:mm a, dd MMM yyyy');
     return formatter.format(date);
   }
@@ -762,7 +713,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
               ),
               const SizedBox(height: 12),
               Text(
-                'Are you sure you want to cancel order #${_order!['ORDER_NUMBER']}?',
+                'Are you sure you want to cancel order #${formatOrderNumber(_order!['ORDER_NUMBER'])}?',
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: Colors.grey,
@@ -827,7 +778,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
         _isCancelling = true;
       });
       
-      final userRole = _user?.role?.toLowerCase() ?? '';
+      final userRole = _user?.role.toLowerCase() ?? '';
       final orderId = _order!['ORDER_ID'];
       Map<String, dynamic> result;
 
@@ -883,7 +834,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
               width: 50,
               height: 50,
               decoration: BoxDecoration(
-                color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                 shape: BoxShape.circle,
               ),
               child: const Icon(
@@ -1037,7 +988,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                                           Container(
                                             padding: const EdgeInsets.all(8),
                                             decoration: BoxDecoration(
-                                              color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                                              color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                                               borderRadius: BorderRadius.circular(8),
                                             ),
                                             child: const Icon(
@@ -1118,7 +1069,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                                                                       minScale: 0.5,
                                                                       maxScale: 4,
                                                                       child: Image.network(
-                                                                        _order!['PAYMENT_IMAGE'],
+                                                                        mediaUrl(_order!['PAYMENT_IMAGE'], folder: 'orders'),
                                                                         fit: BoxFit.contain,
                                                                         loadingBuilder: (context, child, loadingProgress) {
                                                                           if (loadingProgress == null) return child;
@@ -1156,9 +1107,9 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                                                             ),
                                                           ),
                                                         ),
-                                                        child: Row(
+                                                        child: const Row(
                                                           mainAxisSize: MainAxisSize.min,
-                                                          children: const [
+                                                          children: [
                                                             Icon(Icons.image, size: 18),
                                                             SizedBox(width: 4),
                                                             Text(
@@ -1182,15 +1133,78 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
     );
   }
 
+  bool _hasRetailerPhoto(dynamic photo) {
+    final value = photo?.toString().trim() ?? '';
+    return value.isNotEmpty && value != 'default-photo.jpg';
+  }
+
+  Widget _buildRetailerAvatar(Map retailer, {double size = 48}) {
+    final photo = retailer['RET_PHOTO'];
+    if (_hasRetailerPhoto(photo)) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.network(
+          mediaUrl(photo, folder: 'retailers/profiles'),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _buildRetailerBagFallback(size),
+        ),
+      );
+    }
+    return _buildRetailerBagFallback(size);
+  }
+
+  Widget _buildRetailerBagFallback(double size) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Icon(
+        Icons.shopping_bag_outlined,
+        color: const Color(0xFF9B1B1B),
+        size: size * 0.45,
+      ),
+    );
+  }
+
+  Widget _buildEmployeeAvatar(Map employee, {double size = 36}) {
+    final photo = (employee['PHOTO'] ?? employee['photo_url'])?.toString();
+    final name = employee['USERNAME']?.toString() ?? '';
+    final hasPhoto = photo != null && photo.trim().isNotEmpty;
+
+    return CircleAvatar(
+      radius: size / 2,
+      backgroundColor: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
+      backgroundImage: hasPhoto
+          ? NetworkImage(mediaUrl(photo, folder: 'users/profiles'))
+          : null,
+      onBackgroundImageError: hasPhoto ? (_, __) {} : null,
+      child: hasPhoto
+          ? null
+          : Text(
+              name.isNotEmpty ? name[0].toUpperCase() : 'E',
+              style: TextStyle(
+                color: const Color(0xFF9B1B1B),
+                fontWeight: FontWeight.bold,
+                fontSize: size * 0.4,
+              ),
+            ),
+    );
+  }
+
   Widget _buildRetailerDetails() {
-    // Only show for admin users and when retailer info exists
-    if (_user?.role?.toLowerCase() != 'admin' || 
-        _order == null || 
+    final role = _user?.role.toLowerCase() ?? '';
+    if ((role != 'admin' && role != 'employee') ||
+        _order == null ||
         _order!['RETAILER_INFO'] == null) {
       return const SizedBox.shrink();
     }
 
-    final retailer = _order!['RETAILER_INFO'];
+    final retailer = Map<String, dynamic>.from(_order!['RETAILER_INFO'] as Map);
     return Container(
       margin: const EdgeInsets.only(top: 12),
       padding: const EdgeInsets.all(16),
@@ -1216,41 +1230,62 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
             ],
           ),
           const SizedBox(height: 12),
-          Text(
-            retailer['RET_SHOP_NAME'] ?? 'Not provided',
-            style: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const SizedBox(height: 4),
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                '+91 ${retailer['RET_MOBILE_NO'] ?? 'Not provided'}',
-                style: TextStyle(
-                  color: Colors.grey.shade600,
-                  fontSize: 14,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: retailer['SHOP_OPEN_STATUS'] == 'Y' 
-                      ? Colors.green.shade50 
-                      : Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  retailer['SHOP_OPEN_STATUS'] == 'Y' ? 'Open' : 'Closed',
-                  style: TextStyle(
-                    color: retailer['SHOP_OPEN_STATUS'] == 'Y' 
-                        ? Colors.green.shade700 
-                        : Colors.red.shade700,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                  ),
+              _buildRetailerAvatar(retailer),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      retailer['RET_SHOP_NAME'] ?? 'Not provided',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            '+91 ${retailer['RET_MOBILE_NO'] ?? 'Not provided'}',
+                            style: TextStyle(
+                              color: Colors.grey.shade600,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: retailer['SHOP_OPEN_STATUS'] == 'Y'
+                                ? Colors.green.shade50
+                                : Colors.red.shade50,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            retailer['SHOP_OPEN_STATUS'] == 'Y'
+                                ? 'Open'
+                                : 'Closed',
+                            style: TextStyle(
+                              color: retailer['SHOP_OPEN_STATUS'] == 'Y'
+                                  ? Colors.green.shade700
+                                  : Colors.red.shade700,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -1261,14 +1296,24 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
   }
 
   Widget _buildInvoiceSection() {
-    if (_order == null || 
-        _order!['INVOICE_URL'] == null ||
-        _order!['INVOICE_URL'].toString().isEmpty) {
+    if (_order == null) {
       return const SizedBox.shrink();
     }
 
-          final invoiceUrl = _order!['INVOICE_URL'];
-    print('Invoice URL: $invoiceUrl'); // Debug print
+    final status = (_order!['ORDER_STATUS'] ?? '').toString().toLowerCase();
+    final orderId = parseRouteId(_order!['ORDER_ID'] ?? _order!['CO_ID']);
+    var rawInvoice = _order!['INVOICE_URL'];
+    if ((rawInvoice == null || rawInvoice.toString().trim().isEmpty) &&
+        status == 'delivered' &&
+        orderId != null) {
+      rawInvoice = '/uploads/invoice/INV$orderId.pdf';
+    }
+    if (rawInvoice == null || rawInvoice.toString().trim().isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final invoiceUrl = mediaUrl(rawInvoice, folder: 'invoice');
+    debugPrint('Invoice URL: $invoiceUrl'); // Debug print
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1289,7 +1334,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                  color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: const Icon(
@@ -1312,7 +1357,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Invoice for order #${_order!['ORDER_NUMBER']}',
+                      'Invoice for order #${formatOrderNumber(_order!['ORDER_NUMBER'])}',
                       style: const TextStyle(
                         color: Colors.grey,
                         fontSize: 14,
@@ -1327,27 +1372,36 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                     onPressed: () async {
                       try {
                         final uri = Uri.parse(invoiceUrl);
-                        if (await canLaunchUrl(uri)) {
-                          await launchUrl(
-                            uri,
-                            mode: LaunchMode.externalNonBrowserApplication,
-                            webViewConfiguration: const WebViewConfiguration(
-                              enableJavaScript: true,
-                              enableDomStorage: true,
-                            ),
-                          );
-                        } else {
+                        final response = await http.get(uri);
+                        final isPdf = response.statusCode == 200 &&
+                            response.bodyBytes.length >= 4 &&
+                            String.fromCharCodes(response.bodyBytes.take(4)) == '%PDF';
+                        if (!isPdf) {
                           if (mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
-                                content: Text('Could not download invoice. Please try viewing instead.'),
+                                content: Text('Invoice PDF could not be generated. Please try again.'),
                                 backgroundColor: Colors.red,
                               ),
                             );
                           }
+                          return;
+                        }
+                        if (await canLaunchUrl(uri)) {
+                          await launchUrl(
+                            uri,
+                            mode: LaunchMode.externalApplication,
+                          );
+                        } else if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Could not open invoice. Please try again.'),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
                         }
                       } catch (e) {
-                        print('Error launching URL: $e');
+                        debugPrint('Error launching URL: $e');
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
@@ -1421,7 +1475,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                                             borderRadius: BorderRadius.circular(20),
                                           ),
                                           child: Text(
-                                            'Order #${_order!['ORDER_NUMBER']}',
+                                            'Order #${formatOrderNumber(_order!['ORDER_NUMBER'])}',
                                             style: const TextStyle(
                                               color: Color(0xFF9B1B1B),
                                               fontWeight: FontWeight.w500,
@@ -1432,7 +1486,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                                         Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                                           decoration: BoxDecoration(
-                                            color: _getStatusColor(_order!['ORDER_STATUS'] ?? '').withOpacity(0.1),
+                                            color: _getStatusColor(_order!['ORDER_STATUS'] ?? '').withValues(alpha: 0.1),
                                             borderRadius: BorderRadius.circular(20),
                                           ),
                                           child: Text(
@@ -1446,20 +1500,77 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                                       ],
                                     ),
                                     const SizedBox(height: 16),
-                                    const Text(
-                                      'Order Placed',
-                                      style: TextStyle(
-                                        color: Colors.grey,
-                                        fontSize: 14,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      _formatDate(_order!['CREATED_DATE']),
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w500,
-                                        fontSize: 16,
-                                      ),
+                                    Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              const Text(
+                                                'Order Placed',
+                                                style: TextStyle(
+                                                  color: Colors.grey,
+                                                  fontSize: 14,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 4),
+                                              Text(
+                                                _formatDate(_order!['CREATED_DATE']),
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.w500,
+                                                  fontSize: 16,
+                                                ),
+                                              ),
+                                              if (_order!['EMPLOYEE_INFO'] is Map) ...[
+                                                const SizedBox(height: 12),
+                                                Row(
+                                                  children: [
+                                                    _buildEmployeeAvatar(
+                                                      Map<String, dynamic>.from(
+                                                        _order!['EMPLOYEE_INFO'] as Map,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 10),
+                                                    Expanded(
+                                                      child: Text(
+                                                        (_order!['EMPLOYEE_INFO']
+                                                                    as Map)['USERNAME']
+                                                                ?.toString() ??
+                                                            '',
+                                                        style: const TextStyle(
+                                                          fontWeight: FontWeight.w600,
+                                                          fontSize: 14,
+                                                        ),
+                                                        overflow: TextOverflow.ellipsis,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                        ),
+                                        if ((_order!['ORDER_NUMBER'] ?? '')
+                                            .toString()
+                                            .trim()
+                                            .isNotEmpty)
+                                          Container(
+                                            padding: const EdgeInsets.all(4),
+                                            decoration: BoxDecoration(
+                                              color: Colors.white,
+                                              borderRadius: BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: const Color(0xFFE6E6E6),
+                                              ),
+                                            ),
+                                            child: QrImageView(
+                                              data: _order!['ORDER_NUMBER'].toString(),
+                                              size: 88,
+                                              padding: EdgeInsets.zero,
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                     _buildPaymentSection(),
                                     _buildRetailerDetails(),
@@ -1546,7 +1657,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                                               borderRadius: BorderRadius.circular(8),
                                               child: item['PROD_IMAGE_1'] != null && item['PROD_IMAGE_1'].toString().isNotEmpty
                                                   ? Image.network(
-                                        item['PROD_IMAGE_1'],
+                                        mediaUrl(item['PROD_IMAGE_1']),
                                                       width: 60,
                                                       height: 60,
                                                       fit: BoxFit.cover,
@@ -1580,7 +1691,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                                                   ),
                                                   const SizedBox(height: 4),
                                                   Text(
-                                                    'Rs. ${item['TOTAL_PRICE']}',
+                                                    'Rs. ${formatMoney(item['TOTAL_PRICE'])}',
                                                     style: const TextStyle(
                                                       color: Color(0xFF9B1B1B),
                                                       fontWeight: FontWeight.bold,
@@ -1599,82 +1710,87 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
                               ),
                               const SizedBox(height: 12),
                               // Payment Details
-                              Container(
-                                padding: const EdgeInsets.all(16),
-                                color: Colors.white,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text(
-                                      'Payment Details',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 16),
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              Builder(
+                                builder: (context) {
+                                  final paymentTotal = orderItemsTotal(_items);
+                                  return Container(
+                                    padding: const EdgeInsets.all(16),
+                                    color: Colors.white,
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
                                         const Text(
-                                          'Subtotal',
-                                          style: TextStyle(
-                                            color: Colors.grey,
-                                            fontSize: 14,
-                                          ),
-                                        ),
-                                        Text(
-                                          'Rs. ${_order!['ORDER_TOTAL']}',
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w500,
-                                            fontSize: 14,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: const [
-                                        Text(
-                                          'Delivery Fee',
-                                          style: TextStyle(
-                                            color: Colors.grey,
-                                            fontSize: 14,
-                                          ),
-                                        ),
-                                        Text(
-                                          'Rs. 0.00',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.w500,
-                                            fontSize: 14,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        const Text(
-                                          'Total',
+                                          'Payment Details',
                                           style: TextStyle(
                                             fontWeight: FontWeight.bold,
                                             fontSize: 16,
                                           ),
                                         ),
-                                        Text(
-                                          'Rs. ${_order!['ORDER_TOTAL']}',
-                                          style: const TextStyle(
-                                            color: Color(0xFF9B1B1B),
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 16,
-                                          ),
+                                        const SizedBox(height: 16),
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            const Text(
+                                              'Subtotal',
+                                              style: TextStyle(
+                                                color: Colors.grey,
+                                                fontSize: 14,
+                                              ),
+                                            ),
+                                            Text(
+                                              'Rs. ${formatMoney(paymentTotal)}',
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w500,
+                                                fontSize: 14,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
+                                        const Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Text(
+                                              'Delivery Fee',
+                                              style: TextStyle(
+                                                color: Colors.grey,
+                                                fontSize: 14,
+                                              ),
+                                            ),
+                                            Text(
+                                              'Rs. 0.00',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w500,
+                                                fontSize: 14,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            const Text(
+                                              'Total',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 16,
+                                              ),
+                                            ),
+                                            Text(
+                                              'Rs. ${formatMoney(paymentTotal)}',
+                                              style: const TextStyle(
+                                                color: Color(0xFF9B1B1B),
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 16,
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),
-                                  ],
-                                ),
+                                  );
+                                },
                               ),
                               const SizedBox(height: 24),
                               _buildActionButtons(),
@@ -1698,8 +1814,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
     if (_order == null) return const SizedBox.shrink();
     
     final orderStatus = _order!['ORDER_STATUS']?.toString().toLowerCase() ?? '';
-    final isAdmin = _user?.role?.toLowerCase() == 'admin';
-    final isEmployee = _user?.role?.toLowerCase() == 'employee';
+    final isAdmin = _user?.role.toLowerCase() == 'admin';
+    final isEmployee = _user?.role.toLowerCase() == 'employee';
 
     // For delivered orders, show no buttons
     if (orderStatus == 'delivered') {
@@ -1715,7 +1831,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage> {
             width: double.infinity,
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: Color(0xFF9B1B1B),
+                backgroundColor: const Color(0xFF9B1B1B),
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),

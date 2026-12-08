@@ -15,27 +15,33 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.shoppursshop"
-    compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
         // Enable core library desugaring
         coreLibraryDesugaringEnabled true
     }
 
     kotlinOptions {
-        jvmTarget = "1.8"
+        jvmTarget = "17"
     }
 
     defaultConfig {
         applicationId = "com.shoppursshop"
         minSdk = 21
-        targetSdk = 34
-        versionCode = 90
-        versionName = "2.0.1"
+        targetSdk = 36
+        versionCode = 94
+        versionName = "2.0.4"
         multiDexEnabled = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
     }
 
     signingConfigs {
@@ -54,8 +60,12 @@ android {
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.release
             }
-            minifyEnabled = false
-            shrinkResources = false
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            ndk {
+                debugSymbolLevel = 'FULL'
+            }
         }
         debug {
             signingConfig = signingConfigs.debug
@@ -65,6 +75,17 @@ android {
 
 flutter {
     source = "../.."
+}
+
+// Force 16 KB-aligned native deps used by mobile_scanner / CameraX / ML Kit.
+configurations.configureEach {
+    resolutionStrategy {
+        force 'com.google.mlkit:barcode-scanning:17.3.0'
+        force 'androidx.camera:camera-core:1.4.2'
+        force 'androidx.camera:camera-camera2:1.4.2'
+        force 'androidx.camera:camera-lifecycle:1.4.2'
+        force 'androidx.camera:camera-view:1.4.2'
+    }
 }
 
 dependencies {
@@ -78,5 +99,9 @@ dependencies {
     // ✅ Core library desugaring for flutter_local_notifications
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'
 
-    // Other dependencies (if needed)
+    // Ensure 16 KB-aligned CameraX / ML Kit win over older plugin transitive deps
+    implementation 'com.google.mlkit:barcode-scanning:17.3.0'
+    implementation 'androidx.camera:camera-core:1.4.2'
+    implementation 'androidx.camera:camera-camera2:1.4.2'
+    implementation 'androidx.camera:camera-lifecycle:1.4.2'
 }

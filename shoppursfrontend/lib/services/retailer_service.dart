@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
@@ -9,8 +10,7 @@ class RetailerService {
   final AuthService _authService = AuthService();
 
   Future<String?> _getToken() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('auth_token');
+    return _authService.getToken();
   }
   
   Future<String?> _getUserRole() async {
@@ -18,7 +18,7 @@ class RetailerService {
       final user = await _authService.getUser();
       return user?.role.toLowerCase();
     } catch (e) {
-      print('Error getting user role: $e');
+      debugPrint('Error getting user role: $e');
       return null;
     }
   }
@@ -49,15 +49,15 @@ class RetailerService {
         'status': status,
       });
 
-      print('Fetching retailers from: $uri');
+      debugPrint('Fetching retailers from: $uri');
 
       final response = await http.get(
         uri,
         headers: _getHeaders(token),
       );
 
-      print('Retailers response status: ${response.statusCode}');
-      print('Retailers response body: ${response.body}');
+      debugPrint('Retailers response status: ${response.statusCode}');
+      debugPrint('Retailers response body: ${response.body}');
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -74,7 +74,7 @@ class RetailerService {
     } on SocketException {
       throw Exception('No internet connection');
     } catch (e) {
-      print('Error in getRetailers: $e');
+      debugPrint('Error in getRetailers: $e');
       rethrow;
     }
   }
@@ -95,17 +95,17 @@ class RetailerService {
           : '${ApiConfig.baseUrl}/api/employee/retailers/search')
           .replace(queryParameters: {'query': query});
 
-      print('User role: $userRole');
-      print('Searching retailers with query: $query');
-      print('Search URL: $uri');
+      debugPrint('User role: $userRole');
+      debugPrint('Searching retailers with query: $query');
+      debugPrint('Search URL: $uri');
 
       final response = await http.get(
         uri,
         headers: _getHeaders(token),
       );
 
-      print('Search response status: ${response.statusCode}');
-      print('Search response body: ${response.body}');
+      debugPrint('Search response status: ${response.statusCode}');
+      debugPrint('Search response body: ${response.body}');
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -123,7 +123,7 @@ class RetailerService {
     } on SocketException {
       throw Exception('No internet connection');
     } catch (e) {
-      print('Error in searchRetailers: $e');
+      debugPrint('Error in searchRetailers: $e');
       rethrow;
     }
   }
@@ -133,9 +133,9 @@ class RetailerService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('selected_retailer_phone', phoneNumber);
-      print('Stored retailer phone: $phoneNumber');
+      debugPrint('Stored retailer phone: $phoneNumber');
     } catch (e) {
-      print('Error storing retailer phone: $e');
+      debugPrint('Error storing retailer phone: $e');
       throw Exception('Failed to store retailer information');
     }
   }
@@ -145,9 +145,9 @@ class RetailerService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('selected_retailer_shop_name', shopName);
-      print('Stored retailer shop name: $shopName');
+      debugPrint('Stored retailer shop name: $shopName');
     } catch (e) {
-      print('Error storing retailer shop name: $e');
+      debugPrint('Error storing retailer shop name: $e');
       throw Exception('Failed to store retailer shop name');
     }
   }
@@ -158,7 +158,7 @@ class RetailerService {
       final prefs = await SharedPreferences.getInstance();
       return prefs.getString('selected_retailer_phone');
     } catch (e) {
-      print('Error getting retailer phone: $e');
+      debugPrint('Error getting retailer phone: $e');
       return null;
     }
   }
@@ -169,7 +169,7 @@ class RetailerService {
       final prefs = await SharedPreferences.getInstance();
       return prefs.getString('selected_retailer_shop_name');
     } catch (e) {
-      print('Error getting retailer shop name: $e');
+      debugPrint('Error getting retailer shop name: $e');
       return null;
     }
   }
@@ -179,9 +179,9 @@ class RetailerService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('selected_retailer_phone');
-      print('Cleared stored retailer phone');
+      debugPrint('Cleared stored retailer phone');
     } catch (e) {
-      print('Error clearing retailer phone: $e');
+      debugPrint('Error clearing retailer phone: $e');
     }
   }
 
@@ -190,9 +190,9 @@ class RetailerService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('selected_retailer_shop_name');
-      print('Cleared stored retailer shop name');
+      debugPrint('Cleared stored retailer shop name');
     } catch (e) {
-      print('Error clearing retailer shop name: $e');
+      debugPrint('Error clearing retailer shop name: $e');
     }
   }
 
@@ -220,16 +220,16 @@ class RetailerService {
         'status': status,
       });
 
-      print('User role: $userRole');
-      print('Fetching retailer list from: $uri');
+      debugPrint('User role: $userRole');
+      debugPrint('Fetching retailer list from: $uri');
 
       final response = await http.get(
         uri,
         headers: _getHeaders(token),
       );
 
-      print('Retailer list response status: ${response.statusCode}');
-      print('Retailer list response body: ${response.body}');
+      debugPrint('Retailer list response status: ${response.statusCode}');
+      debugPrint('Retailer list response body: ${response.body}');
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -263,7 +263,7 @@ class RetailerService {
     } on SocketException {
       throw Exception('No internet connection');
     } catch (e) {
-      print('Error in getRetailerList: $e');
+      debugPrint('Error in getRetailerList: $e');
       rethrow;
     }
   }
@@ -277,15 +277,15 @@ class RetailerService {
 
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/retailers/admin/retailer-details/$retailerId');
 
-      print('Fetching retailer details from: $uri');
+      debugPrint('Fetching retailer details from: $uri');
 
       final response = await http.get(
         uri,
         headers: _getHeaders(token),
       );
 
-      print('Retailer details response status: ${response.statusCode}');
-      print('Retailer details response body: ${response.body}');
+      debugPrint('Retailer details response status: ${response.statusCode}');
+      debugPrint('Retailer details response body: ${response.body}');
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -302,7 +302,62 @@ class RetailerService {
     } on SocketException {
       throw Exception('No internet connection');
     } catch (e) {
-      print('Error in getRetailerDetails: $e');
+      debugPrint('Error in getRetailerDetails: $e');
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> getRetailerOrders(
+    int retailerId, {
+    String query = '',
+    String? startDate,
+    String? endDate,
+    String? status,
+  }) async {
+    try {
+      final token = await _getToken();
+      if (token == null) {
+        throw Exception('No authentication token found');
+      }
+
+      final queryParams = <String, String>{};
+      if (query.trim().isNotEmpty) {
+        queryParams['query'] = query.trim();
+      }
+      if (startDate != null && startDate.isNotEmpty) {
+        queryParams['startDate'] = startDate;
+      }
+      if (endDate != null && endDate.isNotEmpty) {
+        queryParams['endDate'] = endDate;
+      }
+      if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all') {
+        queryParams['status'] = status.trim().toLowerCase();
+      }
+
+      final uri = Uri.parse(ApiConfig.adminRetailerOrders(retailerId)).replace(
+        queryParameters: queryParams.isEmpty ? null : queryParams,
+      );
+
+      final response = await http.get(
+        uri,
+        headers: _getHeaders(token),
+      );
+
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        if (data['success'] == true) {
+          return Map<String, dynamic>.from(data['data'] as Map);
+        }
+        throw Exception(data['message'] ?? 'Failed to fetch retailer orders');
+      }
+      if (response.statusCode == 401) {
+        throw Exception('Authentication failed. Please login again.');
+      }
+      throw Exception('Failed to fetch retailer orders. Status: ${response.statusCode}');
+    } on SocketException {
+      throw Exception('No internet connection');
+    } catch (e) {
+      debugPrint('Error in getRetailerOrders: $e');
       rethrow;
     }
   }
@@ -315,35 +370,50 @@ class RetailerService {
         throw Exception('No authentication token found');
       }
 
-      final uri = Uri.parse(ApiConfig.retailerByPhone(phone));
+      final normalizedPhone = phone.replaceAll(RegExp(r'[^\d]'), '');
+      final lookupPhone = normalizedPhone.length >= 10
+          ? normalizedPhone.substring(normalizedPhone.length - 10)
+          : normalizedPhone;
+      if (lookupPhone.length < 10) {
+        throw Exception('Invalid phone number from QR code');
+      }
 
-      print('Fetching retailer by phone: $phone');
-      print('API URL: $uri');
+      final userRole = await _getUserRole();
+      final uri = Uri.parse(
+        userRole == 'admin'
+            ? ApiConfig.retailerByPhone(lookupPhone)
+            : ApiConfig.employeeRetailerByPhone(lookupPhone),
+      );
+
+      debugPrint('Fetching retailer by phone: $lookupPhone');
+      debugPrint('API URL: $uri');
 
       final response = await http.get(
         uri,
         headers: _getHeaders(token),
       );
 
-      print('Retailer by phone response status: ${response.statusCode}');
-      print('Retailer by phone response body: ${response.body}');
+      debugPrint('Retailer by phone response status: ${response.statusCode}');
+      debugPrint('Retailer by phone response body: ${response.body}');
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (data['success'] == true) {
-          return data['data'];
+          return Map<String, dynamic>.from(data['data'] as Map);
         } else {
           throw Exception(data['message'] ?? 'Failed to fetch retailer by phone');
         }
       } else if (response.statusCode == 401) {
         throw Exception('Authentication failed. Please login again.');
+      } else if (response.statusCode == 404) {
+        throw Exception('Retailer not found for this QR code');
       } else {
         throw Exception('Failed to fetch retailer by phone. Status: ${response.statusCode}');
       }
     } on SocketException {
       throw Exception('No internet connection');
     } catch (e) {
-      print('Error in getRetailerByPhone: $e');
+      debugPrint('Error in getRetailerByPhone: $e');
       rethrow;
     }
   }

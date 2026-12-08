@@ -22,7 +22,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
             const SizedBox(height: 24),
             Column(
               children: [
-                Text(
+                const Text(
                   'Shoppurs Shop',
                   style: TextStyle(
                     fontSize: 32,
@@ -39,7 +39,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   ),
                 ),
                 const SizedBox(height: 32),
-                Text(
+                const Text(
                   'Deliver at Your Door',
                   style: TextStyle(
                     fontSize: 22,
@@ -48,7 +48,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 ),
                 const SizedBox(height: 12),
                 Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 32.0),
+                  padding: const EdgeInsets.symmetric(horizontal: 32.0),
                   child: Text(
                     'Safe and fast delivery for your valuable groceries at your door without any hustle',
                     textAlign: TextAlign.center,
@@ -78,13 +78,14 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     height: 56,
                     child: ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Color(0xFF9B1B1B),
+                        backgroundColor: const Color(0xFF9B1B1B),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
                       onPressed: () async {
                         await _authService.setOnboardingCompleted();
+                        if (!context.mounted) return;
                         Navigator.pushReplacementNamed(context, '/login');
                       },
                       child: const Text(
@@ -102,6 +103,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 TextButton(
                   onPressed: () async {
                     await _authService.setOnboardingCompleted();
+                    if (!context.mounted) return;
                     Navigator.pushReplacementNamed(context, '/login');
                   },
                   child: Text(

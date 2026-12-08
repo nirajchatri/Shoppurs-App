@@ -13,6 +13,8 @@ const adminRoutes = require('./routes/admin.routes');
 const employeeRoutes = require('./routes/employee.routes');
 const settingsRoutes = require('./routes/settings.routes');
 const userRoutes = require('./routes/user.routes');
+const paymentRoutes = require('./routes/payment.routes');
+const { ensureInvoicePdf } = require('./utils/invoiceGenerator');
 
 const app = express();
 
@@ -62,8 +64,22 @@ app.use(cors(corsOptions));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// Recreate a missing invoice PDF before static file serving.
+app.get('/uploads/invoice/:invoiceFile', async (req, res, next) => {
+  try {
+    const match = String(req.params.invoiceFile || '').match(/^INV(\d+)\.pdf$/i);
+    if (match) {
+      await ensureInvoicePdf(Number(match[1]));
+    }
+  } catch (error) {
+    console.error('Invoice ensure error:', error);
+  }
+  next();
+});
+
 // Serve static files for uploaded images
-app.use('/uploads', express.static('uploads'));
+app.use('/uploads', express.static(require('path').join(__dirname, '../uploads')));
+app.use('/uploads', express.static(require('path').join(__dirname, 'uploads')));
 
 // Health check endpoint
 app.get('/health', (req, res) => {
@@ -96,6 +112,8 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/employee', employeeRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/user', userRoutes);
+app.use('/api/payment', paymentRoutes);
 
 // Error handling middleware
 app.use((err, req, res, next) => {

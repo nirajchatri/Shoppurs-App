@@ -1,7 +1,7 @@
 {
   "name": "ShoppursShopbackend",
   "version": "1.0.0",
-  "description": "Backend API for Shoppurs Foods",
+  "description": "Backend API for Shoppurs",
   "main": "src/app.js",
   "scripts": {
     "start": "node src/app.js",

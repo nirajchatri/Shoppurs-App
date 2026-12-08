@@ -167,8 +167,8 @@ class CustomerLeadService {
     return {
       'color': isActive ? const Color(0xFF4CAF50) : const Color(0xFFF44336),
       'backgroundColor': isActive 
-          ? const Color(0xFF4CAF50).withOpacity(0.1) 
-          : const Color(0xFFF44336).withOpacity(0.1),
+          ? const Color(0xFF4CAF50).withValues(alpha: 0.1) 
+          : const Color(0xFFF44336).withValues(alpha: 0.1),
     };
   }
 

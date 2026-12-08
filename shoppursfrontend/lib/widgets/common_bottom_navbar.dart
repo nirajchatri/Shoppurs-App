@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import '../models/user_model.dart';
+import '../services/auth_service.dart';
 
-class CommonBottomNavBar extends StatelessWidget {
+class CommonBottomNavBar extends StatefulWidget {
   final int currentIndex;
   final User? user;
 
@@ -12,35 +13,68 @@ class CommonBottomNavBar extends StatelessWidget {
   }) : super(key: key);
 
   @override
+  State<CommonBottomNavBar> createState() => _CommonBottomNavBarState();
+}
+
+class _CommonBottomNavBarState extends State<CommonBottomNavBar> {
+  User? _user;
+
+  @override
+  void initState() {
+    super.initState();
+    _user = widget.user;
+    if (_user == null) {
+      _loadUser();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant CommonBottomNavBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.user != null && widget.user != oldWidget.user) {
+      _user = widget.user;
+    }
+  }
+
+  Future<void> _loadUser() async {
+    final user = await AuthService().getUser();
+    if (mounted) {
+      setState(() {
+        _user = user;
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return BottomNavigationBar(
       type: BottomNavigationBarType.fixed,
       selectedItemColor: const Color(0xFF9B1B1B),
       unselectedItemColor: Colors.grey,
-      currentIndex: currentIndex,
+      currentIndex: widget.currentIndex,
       onTap: (index) {
         _handleNavigation(context, index);
       },
       items: const [
         BottomNavigationBarItem(
           icon: Icon(Icons.shopping_cart_outlined),
-          label: 'ORDERS',
+          label: 'Orders',
         ),
         BottomNavigationBarItem(
           icon: Icon(Icons.shopping_bag_outlined),
-          label: 'PRODUCTS',
+          label: 'Products',
         ),
         BottomNavigationBarItem(
           icon: Icon(Icons.storefront_outlined),
-          label: 'RETAILERS',
+          label: 'Retailers',
         ),
         BottomNavigationBarItem(
           icon: Icon(Icons.search),
-          label: 'SEARCH',
+          label: 'Search',
         ),
         BottomNavigationBarItem(
           icon: Icon(Icons.settings_outlined),
-          label: 'ACCOUNT',
+          label: 'Account',
         ),
       ],
     );
@@ -55,7 +89,8 @@ class CommonBottomNavBar extends StatelessWidget {
         Navigator.pushNamed(context, '/home');
         break;
       case 2:
-        if (user?.role?.toLowerCase() == 'admin' || user?.role?.toLowerCase() == 'employee') {
+        final role = (_user?.role ?? '').toLowerCase();
+        if (role == 'admin' || role == 'employee') {
           Navigator.pushNamed(context, '/retailer-list');
         } else {
           Navigator.pushNamed(context, '/self-retailer-detail');
@@ -69,4 +104,4 @@ class CommonBottomNavBar extends StatelessWidget {
         break;
     }
   }
-} 
+}

@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../models/category_model.dart';
 import '../models/subcategory_model.dart';
@@ -8,7 +7,10 @@ import 'http_client.dart';
 class CategoryService {
   final AuthService _authService = AuthService();
 
-  Future<Map<String, dynamic>> getCategories({BuildContext? context}) async {
+  Future<Map<String, dynamic>> getCategories({
+    BuildContext? context,
+    bool includeHidden = false,
+  }) async {
     try {
       final token = await _authService.getToken();
       if (token == null) {
@@ -18,8 +20,14 @@ class CategoryService {
         };
       }
 
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
       final result = await HttpClient.get(
-        '/api/categories/list',
+        '/api/categories/list${includeHidden ? '?includeHidden=true' : ''}',
         token: token,
         context: context,
       );
@@ -56,6 +64,12 @@ class CategoryService {
         };
       }
 
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
       final result = await HttpClient.get(
         '/api/categories/$categoryId/subcategories',
         token: token,
@@ -88,6 +102,7 @@ class CategoryService {
   Future<Map<String, dynamic>> getSubCategoriesByCategoryId(
     int categoryId, {
     BuildContext? context,
+    bool includeHidden = false,
   }) async {
     try {
       final token = await _authService.getToken();
@@ -98,8 +113,14 @@ class CategoryService {
         };
       }
 
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
       final result = await HttpClient.get(
-        '/api/categories/$categoryId/subcategories',
+        '/api/categories/$categoryId/subcategories${includeHidden ? '?includeHidden=true' : ''}',
         token: token,
         context: context,
       );

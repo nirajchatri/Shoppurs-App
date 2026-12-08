@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../services/auth_service.dart';
-import '../../config/api_config.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({Key? key}) : super(key: key);
@@ -32,51 +31,74 @@ class _LoginPageState extends State<LoginPage> {
         _passwordController.text,
       );
 
-      // Only proceed if we have a valid response
-      if (response != null && response is Map<String, dynamic>) {
-        if (response['success'] == true) {
-          // Clear any previous error messages on successful response
-          setState(() {
-            _errorMessage = null;
-          });
+      if (response['verificationId'] != null && response['token'] == null) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please verify your account'),
+            backgroundColor: Colors.orange,
+            duration: Duration(seconds: 3),
+          ),
+        );
+        await Future.delayed(const Duration(seconds: 1));
+        if (!mounted) return;
+        Navigator.pushNamed(
+          context,
+          '/otp-verify',
+          arguments: {
+            'verificationId': response['verificationId'],
+            'userId': response['userId'],
+            'phoneNumber': _phoneController.text,
+          },
+        );
+        return;
+      }
 
-          // If login is successful, navigate to home
-          if (response['token'] != null) {
-            Navigator.pushReplacementNamed(context, '/home');
-            return;
-          }
-          // Check if verification is needed
-          else if (response['verificationId'] != null) {
-            // Show verification message
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Please verify your account'),
-                backgroundColor: Colors.orange,
-                duration: Duration(seconds: 3),
-              ),
-            );
-            
-            // Navigate to OTP verification
-            await Future.delayed(const Duration(seconds: 1));
-            Navigator.pushNamed(
-              context,
-              '/otp-verify',
-              arguments: {
-                'verificationId': response['verificationId'],
-                'userId': response['userId'],
-                'phoneNumber': _phoneController.text,
-              },
-            );
-            return;
-          }
-        } else {
-          // Handle failed login response
-          String errorMsg = _getErrorMessage(response);
-          setState(() {
-            _errorMessage = errorMsg;
-          });
+      if (response['success'] == true) {
+        // Clear any previous error messages on successful response
+        setState(() {
+          _errorMessage = null;
+        });
+
+        // If login is successful, navigate to home
+        if (response['token'] != null) {
+          if (!mounted) return;
+          Navigator.pushReplacementNamed(context, '/home');
           return;
         }
+        // Check if verification is needed
+        else if (response['verificationId'] != null) {
+          // Show verification message
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Please verify your account'),
+              backgroundColor: Colors.orange,
+              duration: Duration(seconds: 3),
+            ),
+          );
+          
+          // Navigate to OTP verification
+          await Future.delayed(const Duration(seconds: 1));
+          if (!mounted) return;
+          Navigator.pushNamed(
+            context,
+            '/otp-verify',
+            arguments: {
+              'verificationId': response['verificationId'],
+              'userId': response['userId'],
+              'phoneNumber': _phoneController.text,
+            },
+          );
+          return;
+        }
+      } else {
+        // Handle failed login response
+        String errorMsg = _getErrorMessage(response);
+        setState(() {
+          _errorMessage = errorMsg;
+        });
+        return;
       }
 
       // If we reach here, something went wrong with the response
@@ -85,7 +107,7 @@ class _LoginPageState extends State<LoginPage> {
       });
 
     } catch (e) {
-      print('Login exception: $e');
+      debugPrint('Login exception: $e');
       String errorMsg = _handleLoginException(e);
       setState(() {
         _errorMessage = errorMsg;
@@ -320,17 +342,17 @@ class _LoginPageState extends State<LoginPage> {
                     ),
                   ),
                   const SizedBox(height: 18),
-                  Center(
+                  const Center(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                      padding: EdgeInsets.symmetric(horizontal: 16.0),
                       child: Text.rich(
                         TextSpan(
                           text: 'By clicking, you accept the ',
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: Colors.grey,
                             fontSize: 12,
                           ),
-                          children: const [
+                          children: [
                             TextSpan(
                               text: 'Terms of Service',
                               style: TextStyle(

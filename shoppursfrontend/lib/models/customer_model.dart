@@ -119,6 +119,8 @@ class CustomerAddress {
   final String delStatus;
   final DateTime createdDate;
   final DateTime? updatedDate;
+  final double? latitude;
+  final double? longitude;
 
   CustomerAddress({
     this.addressId,
@@ -134,6 +136,8 @@ class CustomerAddress {
     this.delStatus = 'N',
     required this.createdDate,
     this.updatedDate,
+    this.latitude,
+    this.longitude,
   });
 
   factory CustomerAddress.fromJson(Map<String, dynamic> json) {
@@ -155,8 +159,16 @@ class CustomerAddress {
       updatedDate: json['UPDATED_DATE'] != null 
           ? DateTime.tryParse(json['UPDATED_DATE'].toString())
           : null,
+      latitude: _parseDouble(json['CUST_LANG'] ?? json['CUST_LAT'] ?? json['LATITUDE'] ?? json['lat']),
+      longitude: _parseDouble(json['CUST_LONG'] ?? json['LONGITUDE'] ?? json['long']),
     );
   }
+
+  bool get hasCoordinates =>
+      latitude != null &&
+      longitude != null &&
+      latitude != 0 &&
+      longitude != 0;
 
   Map<String, dynamic> toJson() {
     return {
@@ -173,6 +185,8 @@ class CustomerAddress {
       'DEL_STATUS': delStatus,
       'CREATED_DATE': createdDate.toIso8601String(),
       'UPDATED_DATE': updatedDate?.toIso8601String(),
+      'CUST_LANG': latitude,
+      'CUST_LONG': longitude,
     };
   }
 

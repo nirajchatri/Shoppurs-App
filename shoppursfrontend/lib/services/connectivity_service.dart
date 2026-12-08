@@ -1,9 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
+import '../config/api_config.dart';
 
 class ConnectivityService {
-  static const String baseUrl = 'https://api.shoppurs.in';
+  static String get baseUrl => ApiConfig.baseUrl;
   static const Duration timeoutDuration = Duration(seconds: 30);
 
   // Check if device has internet connection
@@ -19,7 +21,7 @@ class ConnectivityService {
   // Check if API server is reachable
   static Future<bool> isApiServerReachable() async {
     try {
-      print('Checking API server connectivity...');
+      debugPrint('Checking API server connectivity...');
       final response = await http.get(
         Uri.parse('$baseUrl/health'),
         headers: {
@@ -28,8 +30,8 @@ class ConnectivityService {
         },
       ).timeout(timeoutDuration);
 
-      print('API Health Check Response: ${response.statusCode}');
-      print('API Health Check Body: ${response.body}');
+      debugPrint('API Health Check Response: ${response.statusCode}');
+      debugPrint('API Health Check Body: ${response.body}');
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -37,18 +39,18 @@ class ConnectivityService {
       }
       return false;
     } catch (e) {
-      print('API server not reachable: $e');
+      debugPrint('API server not reachable: $e');
       return false;
     }
   }
 
   // Comprehensive connectivity check
   static Future<ConnectivityStatus> checkConnectivity() async {
-    print('=== CONNECTIVITY CHECK ===');
+    debugPrint('=== CONNECTIVITY CHECK ===');
     
     // Check internet connection
     final hasInternet = await hasInternetConnection();
-    print('Internet Connection: ${hasInternet ? "✅ Available" : "❌ Not Available"}');
+    debugPrint('Internet Connection: ${hasInternet ? "✅ Available" : "❌ Not Available"}');
     
     if (!hasInternet) {
       return ConnectivityStatus(
@@ -60,7 +62,7 @@ class ConnectivityService {
 
     // Check API server
     final isApiReachable = await isApiServerReachable();
-    print('API Server: ${isApiReachable ? "✅ Reachable" : "❌ Not Reachable"}');
+    debugPrint('API Server: ${isApiReachable ? "✅ Reachable" : "❌ Not Reachable"}');
     
     if (!isApiReachable) {
       return ConnectivityStatus(
@@ -70,7 +72,7 @@ class ConnectivityService {
       );
     }
 
-    print('✅ All connectivity checks passed');
+    debugPrint('✅ All connectivity checks passed');
     return ConnectivityStatus(
       hasInternet: true,
       isApiReachable: true,
@@ -81,7 +83,7 @@ class ConnectivityService {
   // Test specific endpoint
   static Future<bool> testEndpoint(String endpoint) async {
     try {
-      print('Testing endpoint: $baseUrl$endpoint');
+      debugPrint('Testing endpoint: $baseUrl$endpoint');
       final response = await http.get(
         Uri.parse('$baseUrl$endpoint'),
         headers: {
@@ -90,10 +92,10 @@ class ConnectivityService {
         },
       ).timeout(timeoutDuration);
 
-      print('Endpoint test result: ${response.statusCode}');
+      debugPrint('Endpoint test result: ${response.statusCode}');
       return response.statusCode < 500; // Accept 4xx errors as "reachable"
     } catch (e) {
-      print('Endpoint test failed: $e');
+      debugPrint('Endpoint test failed: $e');
       return false;
     }
   }

@@ -24,13 +24,13 @@ class NotificationPage extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         itemCount: 10, // Replace with actual notification count
         itemBuilder: (context, index) {
-          return _buildNotificationCard(context);
+          return _buildNotificationCard(context, orderId: 12345);
         },
       ),
     );
   }
 
-  Widget _buildNotificationCard(BuildContext context) {
+  Widget _buildNotificationCard(BuildContext context, {required int orderId}) {
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       shape: RoundedRectangleBorder(
@@ -46,7 +46,7 @@ class NotificationPage extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                    color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: const Icon(
@@ -88,7 +88,11 @@ class NotificationPage extends StatelessWidget {
               children: [
                 TextButton(
                   onPressed: () {
-                    // TODO: Handle view order action
+                    Navigator.pushNamed(
+                      context,
+                      '/order-details',
+                      arguments: orderId,
+                    );
                   },
                   child: const Text(
                     'View Order',

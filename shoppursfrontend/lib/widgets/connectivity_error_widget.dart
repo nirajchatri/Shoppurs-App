@@ -27,6 +27,7 @@ class _ConnectivityErrorWidgetState extends State<ConnectivityErrorWidget> {
       final status = await ConnectivityService.checkConnectivity();
       
       if (status.isFullyConnected) {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('✅ Connection restored!'),
@@ -38,6 +39,7 @@ class _ConnectivityErrorWidgetState extends State<ConnectivityErrorWidget> {
           widget.onRetry!();
         }
       } else {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('❌ ${status.message}'),
@@ -47,6 +49,7 @@ class _ConnectivityErrorWidgetState extends State<ConnectivityErrorWidget> {
         );
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error checking connectivity: $e'),

@@ -140,7 +140,7 @@ class _EditAddressPageState extends State<EditAddressPage> {
         });
       }
     } catch (e) {
-      print('Error getting address: $e');
+      debugPrint('Error getting address: $e');
     }
   }
 
@@ -175,7 +175,7 @@ class _EditAddressPageState extends State<EditAddressPage> {
         }
       }
     } catch (e) {
-      print('Error getting coordinates from address: $e');
+      debugPrint('Error getting coordinates from address: $e');
       // Don't show error to user as this is automatic geocoding
     }
   }
@@ -259,7 +259,7 @@ class _EditAddressPageState extends State<EditAddressPage> {
                 borderRadius: BorderRadius.circular(12),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.1),
+                    color: Colors.black.withValues(alpha: 0.1),
                     blurRadius: 8,
                     offset: const Offset(0, 2),
                   ),
@@ -282,7 +282,7 @@ class _EditAddressPageState extends State<EditAddressPage> {
                         myLocationButtonEnabled: true,
                         zoomControlsEnabled: true,
                         mapToolbarEnabled: false,
-                        gestureRecognizers: {},
+                        gestureRecognizers: const {},
                         onTap: (position) {
                           setState(() {
                             _currentPosition = position;
@@ -338,7 +338,7 @@ class _EditAddressPageState extends State<EditAddressPage> {
                             );
                           }
                         } catch (e) {
-                          print('Error getting current location: $e');
+                          debugPrint('Error getting current location: $e');
                         }
                       }
                     },

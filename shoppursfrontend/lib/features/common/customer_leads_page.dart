@@ -88,7 +88,7 @@ class _CustomerLeadsPageState extends State<CustomerLeadsPage> {
         page: _currentPage,
         limit: _limit,
         type: _selectedType,
-        status: _selectedStatus ?? 'active',
+        status: _selectedStatus,
       );
 
       setState(() {
@@ -129,7 +129,7 @@ class _CustomerLeadsPageState extends State<CustomerLeadsPage> {
           page: nextPage,
           limit: _limit,
           type: _selectedType,
-          status: _selectedStatus ?? 'active',
+          status: _selectedStatus,
         );
       }
 
@@ -144,6 +144,7 @@ class _CustomerLeadsPageState extends State<CustomerLeadsPage> {
         _isLoadingMore = false;
       });
       // Show a snackbar for load more errors instead of replacing the entire content
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to load more data: $e'),
@@ -232,7 +233,7 @@ class _CustomerLeadsPageState extends State<CustomerLeadsPage> {
               children: [
                 CircleAvatar(
                   radius: 25,
-                  backgroundColor: const Color(0xFF9B1B1B).withOpacity(0.1),
+                  backgroundColor: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                   child: Text(
                     lead.displayName.isNotEmpty 
                         ? lead.displayName[0].toUpperCase()
@@ -274,7 +275,7 @@ class _CustomerLeadsPageState extends State<CustomerLeadsPage> {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF2196F3).withOpacity(0.1),
+                          color: const Color(0xFF2196F3).withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -292,8 +293,8 @@ class _CustomerLeadsPageState extends State<CustomerLeadsPage> {
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
                         color: lead.isActive 
-                            ? Colors.green.withOpacity(0.1)
-                            : Colors.red.withOpacity(0.1),
+                            ? Colors.green.withValues(alpha: 0.1)
+                            : Colors.red.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(

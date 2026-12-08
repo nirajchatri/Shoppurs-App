@@ -6,9 +6,10 @@ import '../../models/user_model.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import '../../widgets/barcode_scanner_widget.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../config/api_config.dart';
+import '../../utils/app_utils.dart';
+import '../../widgets/common_bottom_navbar.dart';
 import '../../widgets/qr_barcode_scanner_page.dart';
 
 class CartPage extends StatefulWidget {
@@ -26,7 +27,7 @@ class _CartPageState extends State<CartPage> {
   Timer? _debounce;
   
   List<dynamic> cartItems = [];
-  int total = 0;
+  double total = 0;
   bool isLoading = true;
   String? error;
   Map<String, dynamic>? defaultAddress;
@@ -81,7 +82,7 @@ class _CartPageState extends State<CartPage> {
         });
       }
     } catch (e) {
-      print('Error loading retailer phone: $e');
+      debugPrint('Error loading retailer phone: $e');
     }
   }
 
@@ -168,7 +169,9 @@ class _CartPageState extends State<CartPage> {
       
       if (data['success'] == true) {
         // Hide loading snackbar and show success
+        if (!mounted) return;
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(data['message'] ?? 'Item added to cart successfully'),
@@ -184,7 +187,9 @@ class _CartPageState extends State<CartPage> {
       }
     } catch (e) {
       // Hide loading snackbar and show error
+      if (!mounted) return;
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error adding to cart: ${e.toString()}'),
@@ -239,8 +244,8 @@ class _CartPageState extends State<CartPage> {
       final data = jsonDecode(response.body);
       if (data['success'] == true) {
         setState(() {
-          cartItems = data['data']['items'];
-          total = data['data']['total'];
+          cartItems = data['data']['items'] ?? [];
+          total = parseDouble(data['data']['total']);
           defaultAddress = data['data']['selectedAddress'];
           isLoading = false;
         });
@@ -275,6 +280,7 @@ class _CartPageState extends State<CartPage> {
       final data = jsonDecode(response.body);
       if (data['success'] == true) {
         await fetchCartData();
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(data['message'] ?? 'Unit changed successfully'),
@@ -285,6 +291,7 @@ class _CartPageState extends State<CartPage> {
         throw Exception(data['message'] ?? 'Failed to change unit');
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error changing unit: ${e.toString()}'),
@@ -394,6 +401,7 @@ class _CartPageState extends State<CartPage> {
       final data = jsonDecode(response.body);
       
       if (data['success'] == true) {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(data['message'] ?? 'Product added to cart successfully'),
@@ -404,13 +412,9 @@ class _CartPageState extends State<CartPage> {
         
         // Refresh cart data
         await fetchCartData();
-        
-        // Return to cart page
-        if (mounted) {
-          Navigator.pop(context, true);
-        }
         return data['data']; // Return the product data for the scanner
       } else {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(data['message'] ?? 'Failed to add product to cart'),
@@ -418,9 +422,10 @@ class _CartPageState extends State<CartPage> {
             duration: const Duration(seconds: 2),
           ),
         );
-        return null;
+        return;
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error: ${e.toString()}'),
@@ -428,16 +433,8 @@ class _CartPageState extends State<CartPage> {
           duration: const Duration(seconds: 2),
         ),
       );
-      return null;
+      return;
     }
-  }
-
-  int _calculateTotal() {
-    int calculatedTotal = 0;
-    for (var item in cartItems) {
-      calculatedTotal += item['itemTotal'] as int;
-    }
-    return calculatedTotal;
   }
 
   Future<void> fetchDefaultAddress() async {
@@ -460,7 +457,7 @@ class _CartPageState extends State<CartPage> {
         throw Exception(data['message'] ?? 'Failed to fetch default address');
       }
     } catch (e) {
-      print('Error fetching default address: $e');
+      debugPrint('Error fetching default address: $e');
     }
   }
 
@@ -487,6 +484,7 @@ class _CartPageState extends State<CartPage> {
         throw Exception(data['message'] ?? 'Failed to increase quantity');
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error increasing quantity: ${e.toString()}'),
@@ -519,6 +517,7 @@ class _CartPageState extends State<CartPage> {
         throw Exception(data['message'] ?? 'Failed to decrease quantity');
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error decreasing quantity: ${e.toString()}'),
@@ -687,7 +686,7 @@ class _CartPageState extends State<CartPage> {
                                   borderRadius: BorderRadius.circular(10),
                                   boxShadow: [
                                     BoxShadow(
-                                      color: Colors.grey.withOpacity(0.1),
+                                      color: Colors.grey.withValues(alpha: 0.1),
                                       spreadRadius: 1,
                                       blurRadius: 2,
                                       offset: const Offset(0, 1),
@@ -698,7 +697,9 @@ class _CartPageState extends State<CartPage> {
                                   children: cartItems.map((item) {
                                     final product = item['product'];
                                     final selectedUnit = item['selectedUnit'];
-                                    final availableUnits = item['availableUnits'] as List<dynamic>;
+                                    final availableUnits = item['availableUnits'] is List
+                                        ? List<dynamic>.from(item['availableUnits'] as List)
+                                        : <dynamic>[];
                                     
                                     return Padding(
                                       padding: const EdgeInsets.symmetric(vertical: 8.0),
@@ -715,7 +716,7 @@ class _CartPageState extends State<CartPage> {
                                             ),
                                             clipBehavior: Clip.hardEdge,
                                             child: Image.network(
-                                              product['images']['image1'] ?? '',
+                                              mediaUrl(product['images']?['image1']),
                                               width: 80,
                                               height: 80,
                                               fit: BoxFit.cover,
@@ -747,16 +748,20 @@ class _CartPageState extends State<CartPage> {
                                                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                                                   child: DropdownButtonHideUnderline(
                                                     child: DropdownButton<int>(
-                                                      value: selectedUnit['id'],
+                                                      value: availableUnits.any((unit) => parseInt(unit['id']) == parseInt(selectedUnit['id']))
+                                                          ? parseInt(selectedUnit['id'])
+                                                          : null,
                                                       isDense: true,
                                                       isExpanded: true,
                                                       style: TextStyle(
                                                         color: Colors.grey[700],
                                                         fontSize: 13,
                                                       ),
-                                                      items: availableUnits.map((unit) {
+                                                      items: availableUnits
+                                                          .where((unit) => parseInt(unit['id']) != null)
+                                                          .map((unit) {
                                                         return DropdownMenuItem<int>(
-                                                          value: unit['id'],
+                                                          value: parseInt(unit['id']),
                                                           child: Text(
                                                             '${unit['value']} ${unit['name']} - ₹${unit['rate']}',
                                                             overflow: TextOverflow.ellipsis,
@@ -765,8 +770,8 @@ class _CartPageState extends State<CartPage> {
                                                         );
                                                       }).toList(),
                                                       onChanged: (newUnitId) {
-                                                        if (newUnitId != null && newUnitId != selectedUnit['id']) {
-                                                          changeUnit(item['cartId'], newUnitId);
+                                                        if (newUnitId != null && newUnitId != parseInt(selectedUnit['id'])) {
+                                                          changeUnit(parseInt(item['cartId']) ?? 0, newUnitId);
                                                         }
                                                       },
                                                     ),
@@ -852,7 +857,7 @@ class _CartPageState extends State<CartPage> {
                                   borderRadius: BorderRadius.circular(10),
                                   boxShadow: [
                                     BoxShadow(
-                                      color: Colors.grey.withOpacity(0.1),
+                                      color: Colors.grey.withValues(alpha: 0.1),
                                       spreadRadius: 1,
                                       blurRadius: 2,
                                       offset: const Offset(0, 1),
@@ -976,7 +981,7 @@ class _CartPageState extends State<CartPage> {
                                         ),
                                         clipBehavior: Clip.hardEdge,
                                         child: Image.network(
-                                          prod['PROD_IMAGE_1'],
+                                          mediaUrl(prod['PROD_IMAGE_1']),
                                           fit: BoxFit.cover,
                                           errorBuilder: (context, error, stackTrace) =>
                                               const Icon(Icons.image_not_supported, size: 24, color: Colors.grey),
@@ -992,52 +997,9 @@ class _CartPageState extends State<CartPage> {
             ),
         ],
       ),
-      bottomNavigationBar: BottomNavigationBar(
-        type: BottomNavigationBarType.fixed,
-        selectedItemColor: const Color(0xFF9B1B1B),
-        unselectedItemColor: Colors.grey,
+      bottomNavigationBar: CommonBottomNavBar(
         currentIndex: 0,
-        onTap: (index) {
-          switch (index) {
-            case 0:
-              // Already on orders/cart
-              break;
-            case 1:
-              Navigator.pushNamed(context, '/home');
-              break;
-            case 2:
-              Navigator.pushNamed(context, '/self-retailer-detail');
-              break;
-            case 3:
-              Navigator.pushNamed(context, '/home');
-              break;
-            case 4:
-              // Account page navigation
-              break;
-          }
-        },
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.shopping_cart_outlined),
-            label: 'ORDERS',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.shopping_bag_outlined),
-            label: 'PRODUCTS',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.storefront_outlined),
-            label: 'RETAILERS',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.search),
-            label: 'SEARCH',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.settings_outlined),
-            label: 'ACCOUNT',
-          ),
-        ],
+        user: _user,
       ),
     );
   }
@@ -1053,15 +1015,15 @@ class _CartPageState extends State<CartPage> {
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
-            const Color(0xFF9B1B1B).withOpacity(0.1),
-            const Color(0xFF9B1B1B).withOpacity(0.05),
+            const Color(0xFF9B1B1B).withValues(alpha: 0.1),
+            const Color(0xFF9B1B1B).withValues(alpha: 0.05),
           ],
           begin: Alignment.centerLeft,
           end: Alignment.centerRight,
         ),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: const Color(0xFF9B1B1B).withOpacity(0.3),
+          color: const Color(0xFF9B1B1B).withValues(alpha: 0.3),
           width: 1,
         ),
       ),

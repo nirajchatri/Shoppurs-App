@@ -9,6 +9,7 @@ import 'package:http_parser/http_parser.dart' as http_parser;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:geocoding/geocoding.dart';
+import '../../utils/app_utils.dart';
 
 class EditRetailerPage extends StatefulWidget {
   const EditRetailerPage({Key? key}) : super(key: key);
@@ -22,7 +23,6 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
   final AuthService _authService = AuthService();
   final ImagePicker _picker = ImagePicker();
   bool isLoading = false;
-  String? _error;
 
   // Form controllers
   final _shopNameController = TextEditingController();
@@ -98,11 +98,11 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
   };
 
   // Google Maps related variables
-  GoogleMapController? _mapController;
   LatLng _currentPosition = const LatLng(0, 0);
   bool _isMapLoading = true;
   Set<Marker> _markers = {};
   bool _isLocationPermissionGranted = false;
+  GoogleMapController? _mapController;
 
   @override
   void initState() {
@@ -192,6 +192,10 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
         'SHOP_OPEN_STATUS': _shopOpenStatus,
         'LATITUDE': _currentPosition.latitude.toString(),
         'LONGITUDE': _currentPosition.longitude.toString(),
+        'lat': _currentPosition.latitude.toString(),
+        'long': _currentPosition.longitude.toString(),
+        'RET_LAT': _currentPosition.latitude.toString(),
+        'RET_LONG': _currentPosition.longitude.toString(),
       });
 
       // Add profile image if selected
@@ -213,9 +217,9 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
             break;
         }
         
-        print('Uploading image: ${_selectedImage!.path}');
-        print('Content type: $contentType');
-        print('Extension: $extension');
+        debugPrint('Uploading image: ${_selectedImage!.path}');
+        debugPrint('Content type: $contentType');
+        debugPrint('Extension: $extension');
         
         request.files.add(
           await http.MultipartFile.fromPath(
@@ -227,15 +231,15 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
       }
 
       // Send request
-      print('Sending request to: ${ApiConfig.retailersMyRetailer}');
-      print('Request fields: ${request.fields}');
-      print('Request files count: ${request.files.length}');
+      debugPrint('Sending request to: ${ApiConfig.retailersMyRetailer}');
+      debugPrint('Request fields: ${request.fields}');
+      debugPrint('Request files count: ${request.files.length}');
       
       final streamedResponse = await request.send();
       final response = await http.Response.fromStream(streamedResponse);
       
-      print('Response status: ${response.statusCode}');
-      print('Response body: ${response.body}');
+      debugPrint('Response status: ${response.statusCode}');
+      debugPrint('Response body: ${response.body}');
       
       final data = jsonDecode(response.body);
 
@@ -327,12 +331,14 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
         maxWidth: 800,
         maxHeight: 800,
         preferredCameraDevice: CameraDevice.rear,
+        requestFullMetadata: false,
       );
       
       if (image != null) {
         // Validate file extension
         final extension = image.path.toLowerCase().split('.').last;
         if (!['jpg', 'jpeg', 'png', 'gif'].contains(extension)) {
+          if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text('Please select a valid image file (JPG, PNG, GIF)'),
@@ -347,6 +353,7 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error selecting image: ${e.toString()}'),
@@ -359,9 +366,6 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
   Future<void> _checkLocationPermission() async {
     bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
-      setState(() {
-        _error = 'Location services are disabled. Please enable location services.';
-      });
       return;
     }
 
@@ -369,17 +373,11 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
       if (permission == LocationPermission.denied) {
-        setState(() {
-          _error = 'Location permissions are denied. Please enable location permissions.';
-        });
         return;
       }
     }
 
     if (permission == LocationPermission.deniedForever) {
-      setState(() {
-        _error = 'Location permissions are permanently denied. Please enable location permissions in settings.';
-      });
       return;
     }
 
@@ -402,7 +400,6 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
       // Removed automatic address update - only update when "Use Map Location" is clicked
     } catch (e) {
       setState(() {
-        _error = 'Error getting location: $e';
         _isMapLoading = false;
       });
     }
@@ -424,32 +421,6 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
     };
   }
 
-  Future<void> _getAddressFromLatLng(LatLng position) async {
-    try {
-      List<Placemark> placemarks = await placemarkFromCoordinates(
-        position.latitude,
-        position.longitude,
-      );
-
-      if (placemarks.isNotEmpty) {
-        Placemark place = placemarks[0];
-        setState(() {
-          _addressController.text = '${place.street}, ${place.subLocality}';
-          _pinCodeController.text = place.postalCode ?? '';
-          // Update state and city if they match our predefined lists
-          if (_states.contains(place.administrativeArea)) {
-            _selectedState = place.administrativeArea;
-            if (_citiesByState[_selectedState!]?.contains(place.locality) ?? false) {
-              _selectedCity = place.locality;
-            }
-          }
-        });
-      }
-    } catch (e) {
-      print('Error getting address: $e');
-    }
-  }
-
   @override
   void dispose() {
     _shopNameController.dispose();
@@ -459,7 +430,141 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
     _emailController.dispose();
     _gstController.dispose();
     _manualCityController.dispose();
+    _mapController?.dispose();
     super.dispose();
+  }
+
+  void _applyPlacemarkToForm(Placemark place) {
+    final state = place.administrativeArea;
+    final city = place.subAdministrativeArea ?? place.locality;
+    String? matchedState;
+    String? matchedCity;
+
+    if (state != null) {
+      matchedState = _states.firstWhere(
+        (s) => s.toLowerCase() == state.toLowerCase(),
+        orElse: () => '',
+      );
+    }
+
+    if (matchedState != null &&
+        matchedState.isNotEmpty &&
+        city != null &&
+        _citiesByState.containsKey(matchedState)) {
+      matchedCity = _citiesByState[matchedState]!.firstWhere(
+        (c) =>
+            c.toLowerCase() == city.toLowerCase() ||
+            city.toLowerCase().contains(c.toLowerCase()) ||
+            c.toLowerCase().contains(city.toLowerCase()),
+        orElse: () => '',
+      );
+    }
+
+    setState(() {
+      _addressController.text =
+          [place.street, place.subLocality].where((e) => (e ?? '').isNotEmpty).join(', ');
+      _pinCodeController.text = place.postalCode ?? '';
+      _selectedCountry = place.country;
+      if (matchedState != null && matchedState.isNotEmpty) {
+        _selectedState = matchedState;
+      }
+
+      if (matchedCity != null && matchedCity.isNotEmpty) {
+        _selectedCity = matchedCity;
+        _isManualCityEntry = false;
+        _manualCityController.clear();
+      } else if (city != null && city.isNotEmpty) {
+        _selectedCity = 'Others';
+        _isManualCityEntry = true;
+        _manualCityController.text = city;
+      }
+    });
+  }
+
+  Future<void> _useMapLocation() async {
+    try {
+      final placemarks = await placemarkFromCoordinates(
+        _currentPosition.latitude,
+        _currentPosition.longitude,
+      );
+      if (placemarks.isNotEmpty) {
+        _applyPlacemarkToForm(placemarks.first);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Address updated from map location'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error getting address: $e')),
+      );
+    }
+  }
+
+  Future<void> _useAddressLocation() async {
+    final cityText = _isManualCityEntry
+        ? _manualCityController.text.trim()
+        : (_selectedCity ?? '').trim();
+    final addressParts = [
+      _addressController.text.trim(),
+      cityText,
+      (_selectedState ?? '').trim(),
+      _pinCodeController.text.trim(),
+      (_selectedCountry ?? '').trim(),
+    ].where((part) => part.isNotEmpty).toList();
+
+    if (addressParts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter address details first'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    try {
+      final locations = await locationFromAddress(addressParts.join(', '));
+      if (locations.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not find location for this address'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+        return;
+      }
+
+      final loc = locations.first;
+      setState(() {
+        _currentPosition = LatLng(loc.latitude, loc.longitude);
+        _updateMarkers();
+      });
+
+      await _mapController?.animateCamera(
+        CameraUpdate.newCameraPosition(
+          CameraPosition(target: _currentPosition, zoom: 15),
+        ),
+      );
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Map updated from address location'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error finding address location: $e')),
+      );
+    }
   }
 
   @override
@@ -491,7 +596,7 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Profile Photo Section - Moved to top
+                // Shop photo — full width, camera icon only
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -499,7 +604,7 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.grey.withOpacity(0.1),
+                        color: Colors.grey.withValues(alpha: 0.1),
                         spreadRadius: 1,
                         blurRadius: 2,
                         offset: const Offset(0, 1),
@@ -510,88 +615,75 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Profile Photo',
+                        'Retail Shop Photo',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                       const SizedBox(height: 16),
-                      Center(
-                        child: Stack(
-                          children: [
-                            Container(
-                              width: 120,
-                              height: 120,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.grey.withOpacity(0.3),
-                                  width: 2,
-                                ),
-                              ),
-                              child: ClipOval(
-                                child: _selectedImage != null
-                                    ? Image.file(
-                                        _selectedImage!,
-                                        fit: BoxFit.cover,
-                                        width: 120,
-                                        height: 120,
-                                      )
-                                    : _currentPhotoUrl != null
-                                        ? Image.network(
-                                            _currentPhotoUrl!,
-                                            fit: BoxFit.cover,
-                                            width: 120,
-                                            height: 120,
-                                            errorBuilder: (context, error, stackTrace) {
-                                              return _buildPlaceholderAvatar();
-                                            },
-                                          )
-                                        : _buildPlaceholderAvatar(),
-                              ),
+                      Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: SizedBox(
+                              width: double.infinity,
+                              height: 200,
+                              child: _selectedImage != null
+                                  ? Image.file(
+                                      _selectedImage!,
+                                      fit: BoxFit.cover,
+                                      width: double.infinity,
+                                      height: 200,
+                                    )
+                                  : _currentPhotoUrl != null
+                                      ? Image.network(
+                                          mediaUrl(
+                                            _currentPhotoUrl,
+                                            folder: 'retailers/profiles',
+                                          ),
+                                          fit: BoxFit.cover,
+                                          width: double.infinity,
+                                          height: 200,
+                                          errorBuilder:
+                                              (context, error, stackTrace) =>
+                                                  _buildPlaceholderAvatar(),
+                                        )
+                                      : _buildPlaceholderAvatar(),
                             ),
-                            Positioned(
-                              bottom: 0,
-                              right: 0,
-                              child: GestureDetector(
-                                onTap: _selectImageSource,
-                                child: Container(
-                                  width: 36,
-                                  height: 36,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF9B1B1B),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: Colors.white,
-                                      width: 2,
-                                    ),
-                                  ),
-                                  child: const Icon(
-                                    Icons.camera_alt,
+                          ),
+                          Positioned(
+                            bottom: 10,
+                            right: 10,
+                            child: GestureDetector(
+                              onTap: _selectImageSource,
+                              child: Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF9B1B1B),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
                                     color: Colors.white,
-                                    size: 18,
+                                    width: 2,
                                   ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(alpha: 0.2),
+                                      blurRadius: 6,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: const Icon(
+                                  Icons.camera_alt,
+                                  color: Colors.white,
+                                  size: 20,
                                 ),
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Center(
-                        child: TextButton.icon(
-                          onPressed: _selectImageSource,
-                          icon: const Icon(Icons.photo_camera),
-                          label: Text(
-                            _selectedImage != null || _currentPhotoUrl != null
-                                ? 'Change Photo'
-                                : 'Add Photo',
                           ),
-                          style: TextButton.styleFrom(
-                            foregroundColor: const Color(0xFF9B1B1B),
-                          ),
-                        ),
+                        ],
                       ),
                     ],
                   ),
@@ -607,7 +699,7 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.grey.withOpacity(0.1),
+                        color: Colors.grey.withValues(alpha: 0.1),
                         spreadRadius: 1,
                         blurRadius: 2,
                         offset: const Offset(0, 1),
@@ -663,7 +755,7 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.grey.withOpacity(0.1),
+                        color: Colors.grey.withValues(alpha: 0.1),
                         spreadRadius: 1,
                         blurRadius: 2,
                         offset: const Offset(0, 1),
@@ -812,7 +904,7 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.grey.withOpacity(0.1),
+                        color: Colors.grey.withValues(alpha: 0.1),
                         spreadRadius: 1,
                         blurRadius: 2,
                         offset: const Offset(0, 1),
@@ -920,12 +1012,12 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
 
   Widget _buildPlaceholderAvatar() {
     return Container(
-      width: 120,
-      height: 120,
-      color: Colors.grey.withOpacity(0.2),
+      width: double.infinity,
+      height: 200,
+      color: Colors.grey.withValues(alpha: 0.15),
       child: const Icon(
-        Icons.person,
-        size: 48,
+        Icons.store,
+        size: 56,
         color: Colors.grey,
       ),
     );
@@ -1002,7 +1094,6 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
                   _currentPosition = position;
                   _updateMarkers();
                 });
-                // Position updated but address fields won't auto-update
               },
               myLocationEnabled: true,
               myLocationButtonEnabled: true,
@@ -1011,71 +1102,33 @@ class _EditRetailerPageState extends State<EditRetailerPage> {
             ),
           ),
         ),
-        const SizedBox(height: 8),
-        Center(
-          child: ElevatedButton.icon(
-            onPressed: () async {
-              if (_currentPosition != null) {
-                try {
-                  final placemarks = await placemarkFromCoordinates(
-                    _currentPosition.latitude,
-                    _currentPosition.longitude,
-                  );
-
-                  if (placemarks.isNotEmpty) {
-                    final place = placemarks.first;
-                    final state = place.administrativeArea;
-                    final city = place.subAdministrativeArea;
-                    String? matchedState;
-                    String? matchedCity;
-                    // Find the closest matching state
-                    if (state != null) {
-                      matchedState = _states.firstWhere(
-                        (s) => s.toLowerCase() == state.toLowerCase(),
-                        orElse: () => '',
-                      );
-                    }
-                    // Find the closest matching city in the dropdown list
-                    if (matchedState != null && matchedState.isNotEmpty && city != null && _citiesByState.containsKey(matchedState)) {
-                      matchedCity = _citiesByState[matchedState]!.firstWhere(
-                        (c) => c.toLowerCase() == city.toLowerCase() || city.toLowerCase().contains(c.toLowerCase()) || c.toLowerCase().contains(city.toLowerCase()),
-                        orElse: () => '',
-                      );
-                    }
-                    
-                    setState(() {
-                      _addressController.text = '${place.street}, ${place.subLocality}';
-                      _pinCodeController.text = place.postalCode ?? '';
-                      _selectedCountry = place.country;
-                      _selectedState = matchedState;
-                      
-                      // Handle city selection with manual entry support
-                      if (matchedCity != null && matchedCity.isNotEmpty) {
-                        _selectedCity = matchedCity;
-                        _isManualCityEntry = false;
-                        _manualCityController.clear();
-                      } else if (city != null && city.isNotEmpty) {
-                        // City not found in predefined list, use manual entry
-                        _selectedCity = 'Others';
-                        _isManualCityEntry = true;
-                        _manualCityController.text = city;
-                      }
-                    });
-                  }
-                } catch (e) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Error getting address: $e')),
-                  );
-                }
-              }
-            },
-            icon: const Icon(Icons.location_on),
-            label: const Text('Use Map Location'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Theme.of(context).primaryColor,
-              foregroundColor: Colors.white,
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: ElevatedButton(
+                onPressed: _useMapLocation,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Theme.of(context).primaryColor,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                ),
+                child: const Text('Map Location'),
+              ),
             ),
-          ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ElevatedButton(
+                onPressed: _useAddressLocation,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF9B1B1B),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                ),
+                child: const Text('Address Location'),
+              ),
+            ),
+          ],
         ),
       ],
     );

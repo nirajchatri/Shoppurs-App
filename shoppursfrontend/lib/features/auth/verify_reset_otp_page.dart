@@ -93,6 +93,7 @@ class _VerifyResetOtpPageState extends State<VerifyResetOtpPage> {
         _startTimer();
 
         // Show success message
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('OTP resent successfully'),
@@ -153,11 +154,13 @@ class _VerifyResetOtpPageState extends State<VerifyResetOtpPage> {
         await Future.delayed(const Duration(milliseconds: 500));
         
         // Navigate to new password page
+        if (!mounted) return;
         Navigator.pushNamed(
           context,
           '/new-password',
           arguments: {
             'phoneNumber': _phoneNumber,
+            'resetToken': response['resetToken'],
           },
         );
       } else {

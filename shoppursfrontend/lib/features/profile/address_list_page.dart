@@ -20,7 +20,6 @@ class _AddressListPageState extends State<AddressListPage> {
   List<Address> _addresses = [];
   bool _isLoading = true;
   String? _error;
-  bool _firstLoad = true;
   bool _isSettingDefault = false;
 
   @override
@@ -72,11 +71,12 @@ class _AddressListPageState extends State<AddressListPage> {
       
       if (data['success'] == true) {
         // Show success message
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(data['message'] ?? 'Default address updated successfully'),
             backgroundColor: Colors.green,
-            duration: Duration(seconds: 2),
+            duration: const Duration(seconds: 2),
           ),
         );
         
@@ -86,11 +86,12 @@ class _AddressListPageState extends State<AddressListPage> {
         throw Exception(data['message'] ?? 'Failed to set default address');
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error: ${e.toString()}'),
           backgroundColor: Colors.red,
-          duration: Duration(seconds: 3),
+          duration: const Duration(seconds: 3),
         ),
       );
     } finally {
@@ -231,7 +232,7 @@ class _AddressListPageState extends State<AddressListPage> {
                                     boxShadow: isDefault 
                                         ? [
                                             BoxShadow(
-                                              color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                                              color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                                               spreadRadius: 1,
                                               blurRadius: 8,
                                               offset: const Offset(0, 2),
@@ -331,9 +332,9 @@ class _AddressListPageState extends State<AddressListPage> {
                                               color: const Color(0xFF9B1B1B),
                                               borderRadius: BorderRadius.circular(12),
                                             ),
-                                            child: Row(
+                                            child: const Row(
                                               mainAxisSize: MainAxisSize.min,
-                                              children: const [
+                                              children: [
                                                 Icon(
                                                   Icons.check_circle,
                                                   color: Colors.white,
@@ -356,7 +357,7 @@ class _AddressListPageState extends State<AddressListPage> {
                                         Positioned.fill(
                                           child: Container(
                                             decoration: BoxDecoration(
-                                              color: Colors.white.withOpacity(0.8),
+                                              color: Colors.white.withValues(alpha: 0.8),
                                               borderRadius: BorderRadius.circular(12),
                                             ),
                                             child: const Center(

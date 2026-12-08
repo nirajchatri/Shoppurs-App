@@ -28,6 +28,7 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> {
 
       if (response['success'] == true) {
         // Navigate to OTP verification page with verificationId and phone
+        if (!mounted) return;
         Navigator.pushNamed(
           context,
           '/verify-reset-otp',

@@ -48,8 +48,8 @@ class Address {
       delStatus: json['DEL_STATUS']?.toString() ?? '',
       createdDate: json['CREATED_DATE'] != null ? DateTime.tryParse(json['CREATED_DATE'].toString()) ?? DateTime(1970) : DateTime(1970),
       updatedDate: json['UPDATED_DATE'] != null ? DateTime.tryParse(json['UPDATED_DATE'].toString()) ?? DateTime(1970) : DateTime(1970),
-      latitude: json['LATITUDE'] != null ? double.tryParse(json['LATITUDE'].toString()) : null,
-      longitude: json['LONGITUDE'] != null ? double.tryParse(json['LONGITUDE'].toString()) : null,
+      latitude: double.tryParse((json['CUST_LANG'] ?? json['CUST_LAT'] ?? json['LATITUDE'] ?? json['lat'] ?? '').toString()),
+      longitude: double.tryParse((json['CUST_LONG'] ?? json['LONGITUDE'] ?? json['long'] ?? '').toString()),
     );
   }
 

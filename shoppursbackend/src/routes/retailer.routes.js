@@ -1,12 +1,15 @@
 const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middleware/auth.middleware');
+const adminMiddleware = require('../middleware/admin.middleware');
+const staffMiddleware = require('../middleware/staff.middleware');
 const {
   getRetailerList,
   getRetailerInfo,
   getRetailerByUserMobile,
   updateRetailerProfile,
   getRetailerByIdAdmin,
+  getRetailerOrdersAdmin,
   searchRetailers
 } = require('../controllers/retailer.controller');
 const { retailerProfileUpload, retailerBarcodeUpload } = require('../middleware/upload.middleware');
@@ -24,7 +27,8 @@ router.get('/my-retailer', authMiddleware, getRetailerByUserMobile);
 router.put('/my-retailer', authMiddleware, retailerProfileUpload, updateRetailerProfile);
 
 // Get retailer info by ID (admin)
-router.get('/admin/retailer-details/:retailerId', authMiddleware, getRetailerByIdAdmin);
+router.get('/admin/retailer-details/:retailerId', staffMiddleware, getRetailerByIdAdmin);
+router.get('/admin/retailer-orders/:retailerId', staffMiddleware, getRetailerOrdersAdmin);
 
 // Search retailers by code, shop name, or mobile number
 router.get('/search', authMiddleware, searchRetailers);
@@ -47,7 +51,7 @@ router.post('/upload-profile', authMiddleware, retailerProfileUpload, (req, res)
       data: {
         filename: req.uploadedFile.filename,
         path: req.uploadedFile.path,
-        url: `http://localhost:3000/uploads/retailers/profiles/${req.uploadedFile.filename}`,
+        url: `/uploads/retailers/profiles/${req.uploadedFile.filename}`,
         originalname: req.uploadedFile.originalname,
         size: req.uploadedFile.size
       }
@@ -80,7 +84,7 @@ router.post('/upload-barcode', authMiddleware, retailerBarcodeUpload, (req, res)
       data: {
         filename: req.uploadedFile.filename,
         path: req.uploadedFile.path,
-        url: `http://localhost:3000/uploads/retailers/barcodes/${req.uploadedFile.filename}`,
+        url: `/uploads/retailers/barcodes/${req.uploadedFile.filename}`,
         originalname: req.uploadedFile.originalname,
         size: req.uploadedFile.size
       }

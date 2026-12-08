@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
 import 'http_client.dart';
@@ -6,7 +5,10 @@ import 'http_client.dart';
 class BrandService {
   final AuthService _authService = AuthService();
 
-  Future<Map<String, dynamic>> getBrands({BuildContext? context}) async {
+  Future<Map<String, dynamic>> getBrands({
+    BuildContext? context,
+    bool includeHidden = false,
+  }) async {
     try {
       final token = await _authService.getToken();
       if (token == null) {
@@ -16,8 +18,14 @@ class BrandService {
         };
       }
 
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
       final result = await HttpClient.get(
-        '/api/settings/brands',
+        '/api/settings/brands${includeHidden ? '?includeHidden=true' : ''}',
         token: token,
         context: context,
       );

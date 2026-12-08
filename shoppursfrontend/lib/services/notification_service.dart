@@ -1,27 +1,22 @@
-import 'dart:convert';
 // import 'package:firebase_messaging/firebase_messaging.dart';  // Temporarily disabled for iOS build
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 class NotificationService {
   // static final FirebaseMessaging _firebaseMessaging = FirebaseMessaging.instance;  // Temporarily disabled for iOS build
   static final FlutterLocalNotificationsPlugin _localNotifications = FlutterLocalNotificationsPlugin();
-  static String? _fcmToken;
-  static BuildContext? _context;
 
   // Initialize FCM - Temporarily disabled for iOS build
   static Future<void> initialize() async {
     try {
-      print('🔥 Notification Service: Local notifications only (Firebase disabled for iOS build)');
+      debugPrint('🔥 Notification Service: Local notifications only (Firebase disabled for iOS build)');
       
       // Initialize local notifications only
       await _initializeLocalNotifications();
       
-      print('🔥 Local notifications initialized successfully');
+      debugPrint('🔥 Local notifications initialized successfully');
     } catch (e) {
-      print('🔥 Notification initialization failed: $e');
+      debugPrint('🔥 Notification initialization failed: $e');
     }
   }
 
@@ -42,14 +37,14 @@ class NotificationService {
     await _localNotifications.initialize(
       initializationSettings,
       onDidReceiveNotificationResponse: (NotificationResponse response) {
-        print('🔥 Local notification tapped: ${response.payload}');
+        debugPrint('🔥 Local notification tapped: ${response.payload}');
       },
     );
   }
 
   // Stub method for getting FCM token
   static Future<String?> getFCMToken() async {
-    print('🔥 FCM Token: Disabled for iOS build');
+    debugPrint('🔥 FCM Token: Disabled for iOS build');
     return null;
   }
 
@@ -57,9 +52,7 @@ class NotificationService {
   static String? get fcmToken => null;
 
   // Stub method for setting context
-  static void setContext(BuildContext context) {
-    _context = context;
-  }
+  static void setContext(BuildContext context) {}
 
   // Show a simple local notification (can be used without Firebase)
   static Future<void> showLocalNotification({
@@ -99,18 +92,18 @@ class NotificationService {
   // Stub implementations to prevent compilation errors
   
   static void setupMessageHandlers() {
-    print('🔥 Message handlers: Disabled for iOS build');
+    debugPrint('🔥 Message handlers: Disabled for iOS build');
   }
   
   static Future<void> requestNotificationPermission() async {
-    print('🔥 Notification permission: Local only for iOS build');
+    debugPrint('🔥 Notification permission: Local only for iOS build');
   }
   
   static Future<void> subscribeToTopic(String topic) async {
-    print('🔥 Topic subscription: Disabled for iOS build');
+    debugPrint('🔥 Topic subscription: Disabled for iOS build');
   }
   
   static Future<void> unsubscribeFromTopic(String topic) async {
-    print('🔥 Topic unsubscription: Disabled for iOS build');
+    debugPrint('🔥 Topic unsubscription: Disabled for iOS build');
   }
 } 

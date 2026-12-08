@@ -78,7 +78,7 @@ async function validateOTP(phone, verification_code, otp) {
     return verificationStatus === 'VERIFICATION_COMPLETED';
   } catch (error) {
     console.error("Error validating OTP:", error.message);
-    throw error;
+    return false;
   }
 }
 
@@ -171,6 +171,13 @@ const login = async (req, res) => {
 
     const user = users[0];
 
+    if (user.ISACTIVE !== 'Y') {
+      return res.status(401).json({
+        success: false,
+        message: 'This account is inactive. Please contact support.'
+      });
+    }
+
     // Check password
     const isValidPassword = await bcrypt.compare(password, user.PASSWORD);
     if (!isValidPassword) {
@@ -195,9 +202,9 @@ const login = async (req, res) => {
         });
       }
       
-      return res.status(401).json({
+      return res.status(200).json({
         success: false,
-        message: 'You need to verify your account, Please contact support',
+        message: 'You need to verify your account before logging in',
         verificationId: dataCode?.data?.verificationId || null,
         userId: user.USER_ID
       });
@@ -325,7 +332,7 @@ const verifyOtp = async (req, res) => {
             long || null,
             phone,
             phone,
-            qrFileName
+            `/uploads/retailers/qrcode/${qrFileName}`
           ]
         );
 
@@ -390,7 +397,7 @@ const verifyOtp = async (req, res) => {
 
           // Update retailer with QR code filename and coordinates if provided
           let updateQuery = 'UPDATE retailer_info SET BARCODE_URL = ?';
-          let updateParams = [qrFileName];
+          let updateParams = [`/uploads/retailers/qrcode/${qrFileName}`];
           
           if (lat && long) {
             updateQuery += ', RET_LAT = ?, RET_LONG = ?';
@@ -514,7 +521,33 @@ const verifyOtpPassword = async (req, res) => {
 
 const changePassword = async (req, res) => {
   try {
-    const { phone, password, confirmPassword } = req.body;
+    const { phone, password, confirmPassword, resetToken, verification_code, otp } = req.body;
+
+    let resetVerified = false;
+    if (resetToken) {
+      try {
+        const decoded = jwt.verify(resetToken, process.env.JWT_SECRET || 'your-secret-key');
+        resetVerified = decoded.purpose === 'password-reset' && String(decoded.phone) === String(phone);
+      } catch (_) {
+        resetVerified = false;
+      }
+    }
+
+    if (!resetVerified) {
+      if (!phone || !verification_code || !otp) {
+        return res.status(401).json({
+          success: false,
+          message: 'OTP verification is required before changing the password'
+        });
+      }
+      const isOTPValid = await validateOTP(phone, verification_code, otp);
+      if (!isOTPValid) {
+        return res.status(401).json({
+          success: false,
+          message: 'Invalid or expired OTP'
+        });
+      }
+    }
 
     // Check if passwords match
     if (password !== confirmPassword) {
@@ -655,9 +688,16 @@ const confirmOtpForPassword = async (req, res) => {
       });
     }
 
+    const resetToken = jwt.sign(
+      { phone, purpose: 'password-reset' },
+      process.env.JWT_SECRET || 'your-secret-key',
+      { expiresIn: '15m' }
+    );
+
     res.json({
       success: true,
-      message: 'OTP verified successfully. You can now reset your password.'
+      message: 'OTP verified successfully. You can now reset your password.',
+      resetToken
     });
   } catch (error) {
     console.error('Confirm OTP for password error:', error);
@@ -671,12 +711,34 @@ const confirmOtpForPassword = async (req, res) => {
 
 const resetPasswordWithPhone = async (req, res) => {
   try {
-    const { phone, password } = req.body;
+    const { phone, password, resetToken } = req.body;
 
     if (!phone || !password) {
       return res.status(400).json({
         success: false,
         message: 'Phone number and new password are required'
+      });
+    }
+
+    if (!resetToken) {
+      return res.status(401).json({
+        success: false,
+        message: 'Password reset is not verified. Please confirm the OTP first.'
+      });
+    }
+
+    try {
+      const decoded = jwt.verify(resetToken, process.env.JWT_SECRET || 'your-secret-key');
+      if (decoded.purpose !== 'password-reset' || String(decoded.phone) !== String(phone)) {
+        return res.status(401).json({
+          success: false,
+          message: 'Invalid password reset session. Please verify OTP again.'
+        });
+      }
+    } catch (tokenError) {
+      return res.status(401).json({
+        success: false,
+        message: 'Password reset session expired. Please verify OTP again.'
       });
     }
 

@@ -26,6 +26,70 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+// AGP 8 requires every Android module to declare a namespace.
+// Older plugins such as qr_code_scanner still only set package in the manifest.
+subprojects { subproject ->
+    def applyNamespaceFromManifest = {
+        if (subproject.plugins.hasPlugin("com.android.library") ||
+                subproject.plugins.hasPlugin("com.android.application")) {
+            def androidExt = subproject.extensions.findByName("android")
+            if (androidExt != null && (androidExt.namespace == null || androidExt.namespace.toString().trim().isEmpty())) {
+                def manifestFile = subproject.file("src/main/AndroidManifest.xml")
+                if (manifestFile.exists()) {
+                    def manifestText = manifestFile.getText('UTF-8')
+                    def matcher = (manifestText =~ /package\s*=\s*["']([^"']+)["']/)
+                    if (matcher.find()) {
+                        androidExt.namespace = matcher.group(1)
+                    }
+                }
+            }
+
+            // qr_code_scanner still compiles against android-32, which is not installed.
+            if (androidExt != null) {
+                def sdk = null
+                try {
+                    sdk = androidExt.compileSdk
+                } catch (ignored) {
+                    sdk = null
+                }
+                if (sdk == null || sdk < 36) {
+                    androidExt.compileSdk = 36
+                }
+            }
+
+        }
+    }
+
+    if (subproject.state.executed) {
+        applyNamespaceFromManifest()
+    } else {
+        subproject.afterEvaluate { applyNamespaceFromManifest() }
+    }
+}
+
+def normalizeJvmTarget = { value ->
+    def text = value?.toString() ?: "17"
+    if (text.startsWith("VERSION_")) {
+        text = text.substring("VERSION_".length()).replace("_", ".")
+    }
+    return text
+}
+
+// Match Kotlin jvmTarget to each module's final JavaCompile target.
+gradle.projectsEvaluated {
+    subprojects { sub ->
+        sub.tasks.withType(JavaCompile).each { javaTask ->
+            def variant = javaTask.name.contains("Release") ? "Release" : (javaTask.name.contains("Debug") ? "Debug" : null)
+            def target = normalizeJvmTarget(javaTask.targetCompatibility)
+            sub.tasks.matching { task ->
+                task.hasProperty("kotlinOptions") && (variant == null || task.name.contains(variant))
+            }.configureEach { kt ->
+                kt.kotlinOptions.jvmTarget = target
+            }
+        }
+    }
+}
+
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }

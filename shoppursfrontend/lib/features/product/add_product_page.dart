@@ -7,6 +7,7 @@ import '../../models/product_unit.dart';
 import '../../services/product_service.dart';
 import '../../services/category_service.dart';
 import 'dart:convert';
+import '../../utils/app_utils.dart';
 
 class AddProductPage extends StatefulWidget {
   final Map<String, dynamic>? initialData;
@@ -50,8 +51,30 @@ class _AddProductPageState extends State<AddProductPage> {
   String? _error;
   String? _subCategoriesError;
 
+  int? _parseId(dynamic value) {
+    if (value == null) return null;
+    if (value is int) return value;
+    return int.tryParse(value.toString());
+  }
+
+  bool _hasCategoryId(int? id) {
+    if (id == null) return false;
+    return _categories.any((category) => _parseId(category['CATEGORY_ID']) == id);
+  }
+
+  bool _hasSubCategoryId(int? id) {
+    if (id == null) return false;
+    return _subCategories.any((subCategory) => _parseId(subCategory['SUB_CATEGORY_ID']) == id);
+  }
+
+  int? get _categoryDropdownValue =>
+      _hasCategoryId(_selectedCategoryId) ? _selectedCategoryId : null;
+
+  int? get _subCategoryDropdownValue =>
+      _hasSubCategoryId(_selectedSubCategoryId) ? _selectedSubCategoryId : null;
+
   // Product units
-  List<ProductUnit> _productUnits = [];
+  final List<ProductUnit> _productUnits = [];
 
   // Controllers for the unit form
   final _unitNameController = TextEditingController();
@@ -64,7 +87,7 @@ class _AddProductPageState extends State<AddProductPage> {
   File? _prodImage3;
 
   // Barcodes
-  List<String> _barcodes = [];
+  final List<String> _barcodes = [];
   final _barcodeController = TextEditingController();
   bool _isScanning = false;
 
@@ -109,7 +132,7 @@ class _AddProductPageState extends State<AddProductPage> {
   }
 
   Future<void> _loadSubCategories(int categoryId) async {
-    print('Loading subcategories for categoryId: $categoryId');
+    debugPrint('Loading subcategories for categoryId: $categoryId');
     if (!mounted) return;
     
     setState(() {
@@ -121,14 +144,14 @@ class _AddProductPageState extends State<AddProductPage> {
 
     try {
       final result = await _categoryService.getSubCategoriesByCategoryId(categoryId, context: context);
-      print('Subcategories API Response: $result');
+      debugPrint('Subcategories API Response: $result');
       
       if (!mounted) return;
 
       setState(() {
         if (result['success'] == true) {
           final subCategoriesData = result['data'] as List<dynamic>? ?? [];
-          print('Raw subcategories data: $subCategoriesData');
+          debugPrint('Raw subcategories data: $subCategoriesData');
           
           // Handle both SubCategory objects and raw data
           _subCategories = subCategoriesData.map((subCat) {
@@ -155,17 +178,17 @@ class _AddProductPageState extends State<AddProductPage> {
               };
             }
           }).toList();
-          print('Mapped subcategories: $_subCategories');
+          debugPrint('Mapped subcategories: $_subCategories');
         } else {
           _subCategories = [];
           _subCategoriesError = result['message'] ?? 'Failed to load subcategories';
-          print('Error from API: ${result['message']}');
+          debugPrint('Error from API: ${result['message']}');
         }
         _isLoadingSubCategories = false;
       });
     } catch (e) {
-      print('Error loading subcategories: $e');
-      print('Error stack trace: ${StackTrace.current}');
+      debugPrint('Error loading subcategories: $e');
+      debugPrint('Error stack trace: ${StackTrace.current}');
       if (!mounted) return;
       setState(() {
         _subCategories = [];
@@ -237,7 +260,8 @@ class _AddProductPageState extends State<AddProductPage> {
                               }
                             });
                           } else {
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(this.context).showSnackBar(
                               const SnackBar(
                                 content: Text('Please select a valid image file (jpg, png, gif, webp)'),
                                 backgroundColor: Colors.red,
@@ -246,7 +270,8 @@ class _AddProductPageState extends State<AddProductPage> {
                           }
                         }
                       } catch (e) {
-                        ScaffoldMessenger.of(context).showSnackBar(
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(this.context).showSnackBar(
                           SnackBar(
                             content: Text('Error selecting image: $e'),
                             backgroundColor: Colors.red,
@@ -257,7 +282,7 @@ class _AddProductPageState extends State<AddProductPage> {
                     child: Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                        color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: const Column(
@@ -291,6 +316,7 @@ class _AddProductPageState extends State<AddProductPage> {
                           imageQuality: 85,
                           maxWidth: 1920,
                           maxHeight: 1080,
+                          requestFullMetadata: false,
                         );
                         if (image != null) {
                           // Validate file extension
@@ -310,7 +336,8 @@ class _AddProductPageState extends State<AddProductPage> {
                               }
                             });
                           } else {
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(this.context).showSnackBar(
                               const SnackBar(
                                 content: Text('Please select a valid image file (jpg, png, gif, webp)'),
                                 backgroundColor: Colors.red,
@@ -319,7 +346,8 @@ class _AddProductPageState extends State<AddProductPage> {
                           }
                         }
                       } catch (e) {
-                        ScaffoldMessenger.of(context).showSnackBar(
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(this.context).showSnackBar(
                           SnackBar(
                             content: Text('Error selecting image: $e'),
                             backgroundColor: Colors.red,
@@ -330,7 +358,7 @@ class _AddProductPageState extends State<AddProductPage> {
                     child: Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                        color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: const Column(
@@ -494,7 +522,7 @@ class _AddProductPageState extends State<AddProductPage> {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
-        child: Container(
+        child: SizedBox(
           height: 400,
           child: Column(
             children: [
@@ -680,17 +708,17 @@ class _AddProductPageState extends State<AddProductPage> {
             children: _barcodes.map((barcode) => Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: const Color(0xFF9B1B1B).withOpacity(0.3)),
+                border: Border.all(color: const Color(0xFF9B1B1B).withValues(alpha: 0.3)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
+                  const Icon(
                     Icons.qr_code,
                     size: 16,
-                    color: const Color(0xFF9B1B1B),
+                    color: Color(0xFF9B1B1B),
                   ),
                   const SizedBox(width: 6),
                   Text(
@@ -976,8 +1004,8 @@ class _AddProductPageState extends State<AddProductPage> {
         'prodDesc': _descController.text.trim(),
         'prodMrp': double.tryParse(_mrpController.text) ?? 0.0,
         'prodSp': double.tryParse(_spController.text) ?? 0.0,
-        'prodReorderLevel': int.tryParse(_reorderLevelController.text) ?? 0,
-        'prodQoh': int.tryParse(_qohController.text) ?? 0,
+        'prodReorderLevel': parseStock(_reorderLevelController.text),
+        'prodQoh': parseStock(_qohController.text),
         'prodHsnCode': _hsnCodeController.text.trim(),
         'prodCgst': double.tryParse(_cgstController.text) ?? 0.0,
         'prodIgst': double.tryParse(_igstController.text) ?? 0.0,
@@ -998,19 +1026,19 @@ class _AddProductPageState extends State<AddProductPage> {
       if (_prodImage3 != null) files['prodImage3'] = _prodImage3!;
 
       // Debug print the request payload
-      print('Sending product data to API:');
-      print(productData);
-      print('Files: ${files.keys.toList()}');
+      debugPrint('Sending product data to API:');
+      debugPrint('$productData');
+      debugPrint('Files: ${files.keys.toList()}');
 
       final result = await _productService.addProductWithImages(productData, files);
-      print('API Response:');
-      print(result);
-      print('Result success field: ${result['success']} (${result['success'].runtimeType})');
-      print('Result message field: ${result['message']}');
+      debugPrint('API Response:');
+      debugPrint('$result');
+      debugPrint('Result success field: ${result['success']} (${result['success'].runtimeType})');
+      debugPrint('Result message field: ${result['message']}');
       
       if (mounted) {
         if (result['success'] == true) {
-          print('SUCCESS: Navigating back with success');
+          debugPrint('SUCCESS: Navigating back with success');
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(result['message'] ?? 'Product added successfully'),
@@ -1019,7 +1047,7 @@ class _AddProductPageState extends State<AddProductPage> {
           );
           Navigator.pop(context, true);
         } else {
-          print('FAILURE: Showing error message');
+          debugPrint('FAILURE: Showing error message');
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(result['message'] ?? 'Failed to add product'),
@@ -1029,10 +1057,10 @@ class _AddProductPageState extends State<AddProductPage> {
         }
       }
     } catch (e, stackTrace) {
-      print('Error adding product:');
-      print(e);
-      print('Stack trace:');
-      print(stackTrace);
+      debugPrint('Error adding product:');
+      debugPrint('$e');
+      debugPrint('Stack trace:');
+      debugPrint('$stackTrace');
       
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1244,7 +1272,7 @@ class _AddProductPageState extends State<AddProductPage> {
                           ),
                           const SizedBox(height: 16),
                           DropdownButtonFormField<int>(
-                            value: _selectedCategoryId,
+                            value: _categoryDropdownValue,
                             decoration: InputDecoration(
                               labelText: 'Category *',
                               border: OutlineInputBorder(
@@ -1266,7 +1294,7 @@ class _AddProductPageState extends State<AddProductPage> {
                                   child: Text(stringName),
                                 );
                               } catch (e) {
-                                print('Error creating category dropdown item: $e for $category');
+                                debugPrint('Error creating category dropdown item: $e for $category');
                                 return DropdownMenuItem<int>(
                                   value: 0,
                                   child: Text('Error: ${category.toString()}'),
@@ -1300,7 +1328,7 @@ class _AddProductPageState extends State<AddProductPage> {
                             )
                           else
                             DropdownButtonFormField<int>(
-                              value: _selectedSubCategoryId,
+                              value: _subCategoryDropdownValue,
                               decoration: InputDecoration(
                                 labelText: 'Sub Category *',
                                 border: OutlineInputBorder(
@@ -1310,7 +1338,7 @@ class _AddProductPageState extends State<AddProductPage> {
                                 enabled: _selectedCategoryId != null,
                               ),
                               items: _subCategories.map((subCategory) {
-                                print('Creating dropdown item for subcategory: $subCategory');
+                                debugPrint('Creating dropdown item for subcategory: $subCategory');
                                 try {
                                   final id = subCategory['SUB_CATEGORY_ID'];
                                   final name = subCategory['SUB_CATEGORY_NAME'];
@@ -1319,14 +1347,14 @@ class _AddProductPageState extends State<AddProductPage> {
                                   final intId = id is int ? id : int.tryParse(id.toString()) ?? 0;
                                   final stringName = name?.toString() ?? 'Unknown';
                                   
-                                  print('Subcategory ID: $intId (${intId.runtimeType}), Name: $stringName');
+                                  debugPrint('Subcategory ID: $intId (${intId.runtimeType}), Name: $stringName');
                                   
                                   return DropdownMenuItem<int>(
                                     value: intId,
                                     child: Text(stringName),
                                   );
                                 } catch (e) {
-                                  print('Error creating dropdown item: $e for $subCategory');
+                                  debugPrint('Error creating dropdown item: $e for $subCategory');
                                   return DropdownMenuItem<int>(
                                     value: 0,
                                     child: Text('Error: ${subCategory.toString()}'),
@@ -1334,7 +1362,7 @@ class _AddProductPageState extends State<AddProductPage> {
                                 }
                               }).toList(),
                               onChanged: _selectedCategoryId == null ? null : (int? value) {
-                                print('Selected subcategory ID: $value');
+                                debugPrint('Selected subcategory ID: $value');
                                 if (value != null) {
                                   setState(() {
                                     _selectedSubCategoryId = value;

@@ -6,8 +6,8 @@ class MaintenancePopup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return WillPopScope(
-      onWillPop: () async => false, // Prevent back button from closing
+    return PopScope(
+      canPop: false, // Prevent back button from closing
       child: Dialog(
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),

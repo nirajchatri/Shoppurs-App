@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
-import 'dart:convert';
-import 'package:http/http.dart' as http;
+import 'dart:io';
+import 'package:image_picker/image_picker.dart';
 import '../../services/auth_service.dart';
 import '../../models/user_model.dart';
 import '../help/help_support_page.dart';
-import '../../config/api_config.dart';
 import '../common/customer_management_hub.dart';
+import '../common/store_settings_hub.dart';
 import '../../services/user_profile_service.dart';
 import '../../services/http_client.dart';
+import '../../utils/app_utils.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({Key? key}) : super(key: key);
@@ -21,8 +22,9 @@ class _ProfilePageState extends State<ProfilePage> {
   final _profileService = UserProfileService();
   User? _user;
   bool _isLoading = true;
-  Map<String, dynamic>? _retailerData;
   Map<String, dynamic>? _profileData;
+  bool _isUploadingPhoto = false;
+  final ImagePicker _imagePicker = ImagePicker();
 
   @override
   void initState() {
@@ -37,11 +39,7 @@ class _ProfilePageState extends State<ProfilePage> {
       _isLoading = false;
     });
     
-    // Only fetch retailer data for customers
-    if (user?.role.toLowerCase() == 'customer') {
-      _fetchRetailerData();
-      _fetchProfileData();
-    }
+    _fetchProfileData();
   }
 
   Future<void> _fetchProfileData() async {
@@ -53,31 +51,7 @@ class _ProfilePageState extends State<ProfilePage> {
         });
       }
     } catch (e) {
-      print('Error fetching profile data: $e');
-    }
-  }
-
-  Future<void> _fetchRetailerData() async {
-    try {
-      final token = await _authService.getToken();
-      if (token == null) return;
-
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/retailers/my-retailer'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      );
-
-      final data = jsonDecode(response.body);
-      if (data['success'] == true) {
-        setState(() {
-          _retailerData = data['data'];
-        });
-      }
-    } catch (e) {
-      print('Error fetching retailer data: $e');
+      debugPrint('Error fetching profile data: $e');
     }
   }
 
@@ -114,6 +88,7 @@ class _ProfilePageState extends State<ProfilePage> {
       }
     }
   }
+
 
   Future<void> _handleDeleteAccount() async {
     if (_user == null || _user!.role.toLowerCase() != 'customer') return;
@@ -186,101 +161,143 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  Widget _buildQRCode() {
-    final retailer = _retailerData?['retailer'];
-    if (retailer == null || retailer['BARCODE_URL'] == null) return const SizedBox();
+  String _profilePhotoUrl() {
+    final photoUrl = _profileData?['photo_url']?.toString().trim() ?? '';
+    if (photoUrl.isNotEmpty && photoUrl != 'null') {
+      return mediaUrl(photoUrl, folder: 'users/profiles');
+    }
+    final photo = _profileData?['PHOTO']?.toString().trim() ?? '';
+    if (photo.isNotEmpty && photo != 'null') {
+      return mediaUrl(photo, folder: 'users/profiles');
+    }
+    return '';
+  }
 
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.symmetric(horizontal: 20),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.grey.withOpacity(0.1),
-            spreadRadius: 1,
-            blurRadius: 10,
-            offset: const Offset(0, 2),
-          ),
-        ],
+  Future<void> _showPhotoSourceSheet() async {
+    if (_isUploadingPhoto) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      child: Column(
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 16.0),
-            child: Text(
-              'Shop QR Code',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-                color: Color(0xFF9B1B1B),
-              ),
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.all(16),
-            child: Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: const Color(0xFF9B1B1B).withOpacity(0.1),
-                  width: 2,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.grey[300],
+                  borderRadius: BorderRadius.circular(2),
                 ),
               ),
-              child: Image.network(
-                retailer['BARCODE_URL'],
-                width: 150,
-                height: 150,
-                fit: BoxFit.contain,
-                errorBuilder: (context, error, stackTrace) => const Icon(
-                  Icons.qr_code,
-                  size: 150,
-                  color: Colors.grey,
+              const SizedBox(height: 20),
+              const Text(
+                'Upload Profile Image',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
                 ),
               ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 16.0),
-            child: Text(
-              'Scan to view shop details',
-              style: TextStyle(
-                fontSize: 12,
-                color: Colors.grey[600],
+              const SizedBox(height: 20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  _PhotoSourceOption(
+                    icon: Icons.camera_alt,
+                    label: 'Camera',
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      _pickAndUploadPhoto(ImageSource.camera);
+                    },
+                  ),
+                  _PhotoSourceOption(
+                    icon: Icons.photo_library,
+                    label: 'Gallery',
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      _pickAndUploadPhoto(ImageSource.gallery);
+                    },
+                  ),
+                ],
               ),
-            ),
+              const SizedBox(height: 12),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 
+  Future<void> _pickAndUploadPhoto(ImageSource source) async {
+    try {
+      final picked = await _imagePicker.pickImage(
+        source: source,
+        maxWidth: 800,
+        maxHeight: 800,
+        imageQuality: 80,
+        preferredCameraDevice: CameraDevice.front,
+        requestFullMetadata: false,
+      );
+      if (picked == null) return;
+
+      final username = (_profileData?['USERNAME'] ?? _user?.username ?? '').toString().trim();
+      if (username.length < 2) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unable to upload photo because the profile name is missing.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+
+      setState(() => _isUploadingPhoto = true);
+      await _profileService.updateUserProfile(
+        username: username,
+        profilePhoto: File(picked.path),
+      );
+      await _fetchProfileData();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Profile image updated successfully'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isUploadingPhoto = false);
+      }
+    }
+  }
+
   Widget _buildProfileImage() {
-    // Check if we have profile data with PHOTO field
-    if (_profileData != null && _profileData!['PHOTO'] != null && _profileData!['PHOTO'].toString().isNotEmpty) {
+    final photoUrl = _profilePhotoUrl();
+    if (photoUrl.isNotEmpty) {
       return Image.network(
-        _profileData!['PHOTO'],
+        photoUrl,
         fit: BoxFit.cover,
         width: 90,
         height: 90,
         errorBuilder: (context, error, stackTrace) => _buildDefaultAvatar(),
       );
     }
-    
-    // Fallback to photo_url if PHOTO is not available
-    if (_profileData != null && _profileData!['photo_url'] != null && _profileData!['photo_url'].toString().isNotEmpty) {
-      return Image.network(
-        _profileData!['photo_url'],
-        fit: BoxFit.cover,
-        width: 90,
-        height: 90,
-        errorBuilder: (context, error, stackTrace) => _buildDefaultAvatar(),
-      );
-    }
-    
+
     return _buildDefaultAvatar();
   }
 
@@ -290,7 +307,7 @@ class _ProfilePageState extends State<ProfilePage> {
       width: 90,
       height: 90,
       decoration: BoxDecoration(
-        color: const Color(0xFF9B1B1B).withOpacity(0.1),
+        color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(45),
       ),
       child: Center(
@@ -346,23 +363,57 @@ class _ProfilePageState extends State<ProfilePage> {
               children: [
                 const SizedBox(height: 24),
                 Center(
-                  child: Container(
-                    width: 90,
-                    height: 90,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(45),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Colors.black12,
-                          blurRadius: 8,
-                          offset: Offset(0, 2),
+                  child: GestureDetector(
+                    onTap: _showPhotoSourceSheet,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Container(
+                          width: 90,
+                          height: 90,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(45),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Colors.black12,
+                                blurRadius: 8,
+                                offset: Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(45),
+                            child: _isUploadingPhoto
+                                ? const Center(
+                                    child: SizedBox(
+                                      width: 28,
+                                      height: 28,
+                                      child: CircularProgressIndicator(strokeWidth: 2.5),
+                                    ),
+                                  )
+                                : _buildProfileImage(),
+                          ),
+                        ),
+                        Positioned(
+                          right: -2,
+                          bottom: -2,
+                          child: Container(
+                            width: 30,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF9B1B1B),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white, width: 2),
+                            ),
+                            child: const Icon(
+                              Icons.camera_alt,
+                              color: Colors.white,
+                              size: 16,
+                            ),
+                          ),
                         ),
                       ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(45),
-                      child: _buildProfileImage(),
                     ),
                   ),
                 ),
@@ -383,18 +434,16 @@ class _ProfilePageState extends State<ProfilePage> {
                   ),
                 ),
                 const SizedBox(height: 24),
-                if (_user?.role.toLowerCase() == 'customer' && _retailerData != null) _buildQRCode(),
-                const SizedBox(height: 24),
                 Expanded(
                   child: ListView(
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     children: [
+                      _ProfileOption(
+                        icon: Icons.receipt_long_outlined,
+                        label: 'View All Orders',
+                        onTap: () => Navigator.pushNamed(context, '/all-orders'),
+                      ),
                       if (_user?.role.toLowerCase() == 'customer') ...[
-                        _ProfileOption(
-                          icon: Icons.shopping_cart_outlined,
-                          label: 'My Orders',
-                          onTap: () => Navigator.pushNamed(context, '/orders'),
-                        ),
                         _ProfileOption(
                           icon: Icons.location_on_outlined,
                           label: 'My Addresses',
@@ -455,7 +504,23 @@ class _ProfilePageState extends State<ProfilePage> {
                           label: 'Customer Leads',
                           onTap: () => Navigator.pushNamed(context, '/customer-leads'),
                         ),
+                        _ProfileOption(
+                          icon: Icons.assessment_outlined,
+                          label: 'Daily Sales Report',
+                          onTap: () => Navigator.pushNamed(context, '/employee-dsr'),
+                        ),
                       ],
+                      if (_user?.role.toLowerCase() == 'admin')
+                        _ProfileOption(
+                          icon: Icons.store_mall_directory_outlined,
+                          label: 'Store Settings',
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => const StoreSettingsHub(),
+                            ),
+                          ),
+                        ),
                       _ProfileOption(
                         icon: Icons.help_outline,
                         label: 'Help & Support',
@@ -480,6 +545,44 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _PhotoSourceOption extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _PhotoSourceOption({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Column(
+          children: [
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: const Color(0xFF9B1B1B)),
+            ),
+            const SizedBox(height: 8),
+            Text(label, style: const TextStyle(fontWeight: FontWeight.w500)),
+          ],
+        ),
+      ),
     );
   }
 }

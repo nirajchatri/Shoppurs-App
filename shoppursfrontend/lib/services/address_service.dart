@@ -1,10 +1,11 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/address_model.dart';
+import '../config/api_config.dart';
 import 'auth_service.dart';
 
 class AddressService {
-  static const String baseUrl = 'https://api.shoppurs.in';
+  static String get baseUrl => ApiConfig.baseUrl;
   final AuthService _authService = AuthService();
 
   Future<List<Address>> getAddresses() async {
@@ -15,7 +16,7 @@ class AddressService {
       }
 
       final response = await http.get(
-        Uri.parse('https://api.shoppurs.in/api/address/list'),
+        Uri.parse('$baseUrl/api/address/list'),
         headers: {
           'Authorization': 'Bearer $token',
           'Content-Type': 'application/json',
@@ -54,7 +55,7 @@ class AddressService {
       }
 
       final response = await http.post(
-        Uri.parse('https://api.shoppurs.in/api/address/add'),
+        Uri.parse('$baseUrl/api/address/add'),
         headers: {
           'Authorization': 'Bearer $token',
           'Content-Type': 'application/json',
@@ -104,7 +105,7 @@ class AddressService {
       }
 
       final response = await http.put(
-        Uri.parse('https://api.shoppurs.in/api/address/edit/$addressId'),
+        Uri.parse('$baseUrl/api/address/edit/$addressId'),
         headers: {
           'Authorization': 'Bearer $token',
           'Content-Type': 'application/json',
@@ -138,7 +139,7 @@ class AddressService {
     final token = await _authService.getToken();
     if (token == null) throw Exception('No authentication token found');
     final response = await http.get(
-      Uri.parse('https://api.shoppurs.in/api/address/default'),
+      Uri.parse('$baseUrl/api/address/default'),
       headers: {
         'Authorization': 'Bearer $token',
         'Content-Type': 'application/json',

@@ -1,3 +1,5 @@
+import '../config/api_config.dart';
+
 class ApiConstants {
-  static const String baseUrl = 'https://api.shoppurs.in';
+  static String get baseUrl => ApiConfig.baseUrl;
 } 

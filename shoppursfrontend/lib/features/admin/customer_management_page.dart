@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
 import '../../services/customer_service.dart';
 import '../../services/auth_service.dart';
-import '../../models/customer_model.dart';
 import '../../models/customer_with_retailer_model.dart';
 import 'create_customer_page.dart';
 import 'customer_details_page.dart';
 import '../../widgets/error_message_widget.dart';
-import 'package:intl/intl.dart';
 
 class CustomerManagementPage extends StatefulWidget {
   const CustomerManagementPage({Key? key}) : super(key: key);
@@ -24,7 +22,6 @@ class _CustomerManagementPageState extends State<CustomerManagementPage> {
   List<CustomerWithRetailerDetails> _customers = [];
   CustomerWithRetailerPagination? _pagination;
   bool _isLoading = false;
-  bool _isSearching = false;
   bool _isLoadingMore = false;
   String? _error;
   String? _userRole;
@@ -178,7 +175,6 @@ class _CustomerManagementPageState extends State<CustomerManagementPage> {
     if (query.trim().isEmpty) return;
 
     setState(() {
-      _isSearching = true;
       _error = null;
       _searchQuery = query;
       _currentPage = 1;
@@ -197,18 +193,15 @@ class _CustomerManagementPageState extends State<CustomerManagementPage> {
         setState(() {
           _customers = response.customers;
           _pagination = response.pagination;
-          _isSearching = false;
         });
       } else {
         setState(() {
           _error = result['message'] ?? 'Failed to search customers';
-          _isSearching = false;
         });
       }
     } catch (e) {
       setState(() {
         _error = e.toString();
-        _isSearching = false;
       });
     }
   }
@@ -236,10 +229,6 @@ class _CustomerManagementPageState extends State<CustomerManagementPage> {
     );
   }
 
-  String _formatDate(DateTime date) {
-    return DateFormat('d MMM yyyy, HH:mm').format(date);
-  }
-
   Widget _buildCustomerCard(CustomerWithRetailerDetails customer) {
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -257,7 +246,7 @@ class _CustomerManagementPageState extends State<CustomerManagementPage> {
                 children: [
                   CircleAvatar(
                     radius: 25,
-                    backgroundColor: const Color(0xFF9B1B1B).withOpacity(0.1),
+                    backgroundColor: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                     child: Text(
                       customer.username.isNotEmpty 
                           ? customer.username[0].toUpperCase()
@@ -309,7 +298,7 @@ class _CustomerManagementPageState extends State<CustomerManagementPage> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
-                            color: Colors.green.withOpacity(0.1),
+                            color: Colors.green.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
@@ -327,8 +316,8 @@ class _CustomerManagementPageState extends State<CustomerManagementPage> {
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
                             color: customer.isRetailerActive 
-                                ? Colors.green.withOpacity(0.1)
-                                : Colors.red.withOpacity(0.1),
+                                ? Colors.green.withValues(alpha: 0.1)
+                                : Colors.red.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(

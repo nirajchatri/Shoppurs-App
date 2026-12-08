@@ -1,3 +1,5 @@
+import '../utils/app_utils.dart';
+
 class Product {
   final int id;
   final String name;
@@ -20,6 +22,9 @@ class Product {
   final String? prodImage2;
   final String? prodImage3;
   final int? prodCatId;
+  final int? prodBrandId;
+  final String? brandName;
+  final String? brandImage;
   final String? isBarcodeAvailable;
   final String? barcodes;
 
@@ -45,35 +50,77 @@ class Product {
     this.prodImage2,
     this.prodImage3,
     this.prodCatId,
+    this.prodBrandId,
+    this.brandName,
+    this.brandImage,
     this.isBarcodeAvailable,
     this.barcodes,
   });
 
   factory Product.fromJson(Map<String, dynamic> json) {
     return Product(
-      id: json['PROD_ID'] ?? 0,
-      name: json['PROD_NAME'] ?? '',
-      desc: json['PROD_DESC'] ?? '',
-      mrp: json['PROD_MRP'] ?? '',
-      sp: json['PROD_SP'] ?? '',
-      image1: json['PROD_IMAGE_1'] ?? '',
-      units: json['units'] ?? [],
-      prodSubCatId: json['PROD_SUB_CAT_ID'],
-      prodCode: json['PROD_CODE'],
-      prodReorderLevel: json['PROD_REORDER_LEVEL'],
-      prodQoh: json['PROD_QOH'],
-      prodHsnCode: json['PROD_HSN_CODE'],
-      prodCgst: json['PROD_CGST'],
-      prodIgst: json['PROD_IGST'],
-      prodSgst: json['PROD_SGST'],
-      prodMfgDate: json['PROD_MFG_DATE'],
-      prodExpiryDate: json['PROD_EXPIRY_DATE'],
-      prodMfgBy: json['PROD_MFG_BY'],
-      prodImage2: json['PROD_IMAGE_2'],
-      prodImage3: json['PROD_IMAGE_3'],
-      prodCatId: json['PROD_CAT_ID'],
-      isBarcodeAvailable: json['IS_BARCODE_AVAILABLE'],
-      barcodes: json['barcodes'],
+      id: parseInt(json['PROD_ID']) ?? 0,
+      name: json['PROD_NAME']?.toString() ?? '',
+      desc: json['PROD_DESC']?.toString() ?? '',
+      mrp: json['PROD_MRP']?.toString() ?? '',
+      sp: json['PROD_SP']?.toString() ?? '',
+      image1: mediaUrl(json['PROD_IMAGE_1']),
+      units: normalizeUnits(json['units'] is List ? json['units'] as List : const []),
+      prodSubCatId: parseInt(json['PROD_SUB_CAT_ID']),
+      prodCode: json['PROD_CODE']?.toString(),
+      prodReorderLevel: json['PROD_REORDER_LEVEL']?.toString(),
+      prodQoh: json['PROD_QOH']?.toString(),
+      prodHsnCode: json['PROD_HSN_CODE']?.toString(),
+      prodCgst: json['PROD_CGST']?.toString(),
+      prodIgst: json['PROD_IGST']?.toString(),
+      prodSgst: json['PROD_SGST']?.toString(),
+      prodMfgDate: json['PROD_MFG_DATE']?.toString(),
+      prodExpiryDate: json['PROD_EXPIRY_DATE']?.toString(),
+      prodMfgBy: json['PROD_MFG_BY']?.toString(),
+      prodImage2: mediaUrl(json['PROD_IMAGE_2']),
+      prodImage3: mediaUrl(json['PROD_IMAGE_3']),
+      prodCatId: parseInt(json['PROD_CAT_ID']),
+      prodBrandId: parseInt(json['PROD_BRAND_ID']),
+      brandName: json['BRAND_NAME']?.toString(),
+      brandImage: mediaUrl(json['BRAND_IMAGE'], folder: 'brands'),
+      isBarcodeAvailable: json['IS_BARCODE_AVAILABLE']?.toString(),
+      barcodes: json['barcodes']?.toString(),
+    );
+  }
+
+  Product copyWith({
+    int? prodBrandId,
+    String? brandName,
+    String? brandImage,
+    bool clearBrand = false,
+  }) {
+    return Product(
+      id: id,
+      name: name,
+      desc: desc,
+      mrp: mrp,
+      sp: sp,
+      image1: image1,
+      units: units,
+      prodSubCatId: prodSubCatId,
+      prodCode: prodCode,
+      prodReorderLevel: prodReorderLevel,
+      prodQoh: prodQoh,
+      prodHsnCode: prodHsnCode,
+      prodCgst: prodCgst,
+      prodIgst: prodIgst,
+      prodSgst: prodSgst,
+      prodMfgDate: prodMfgDate,
+      prodExpiryDate: prodExpiryDate,
+      prodMfgBy: prodMfgBy,
+      prodImage2: prodImage2,
+      prodImage3: prodImage3,
+      prodCatId: prodCatId,
+      prodBrandId: clearBrand ? null : (prodBrandId ?? this.prodBrandId),
+      brandName: clearBrand ? null : (brandName ?? this.brandName),
+      brandImage: clearBrand ? null : (brandImage ?? this.brandImage),
+      isBarcodeAvailable: isBarcodeAvailable,
+      barcodes: barcodes,
     );
   }
 
@@ -100,6 +147,9 @@ class Product {
       'PROD_IMAGE_2': prodImage2,
       'PROD_IMAGE_3': prodImage3,
       'PROD_CAT_ID': prodCatId,
+      'PROD_BRAND_ID': prodBrandId,
+      'BRAND_NAME': brandName,
+      'BRAND_IMAGE': brandImage,
       'IS_BARCODE_AVAILABLE': isBarcodeAvailable,
       'barcodes': barcodes,
     };

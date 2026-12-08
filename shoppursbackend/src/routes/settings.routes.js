@@ -5,7 +5,8 @@ const {
   getBrands, 
   getAppName,
   getAppSupport,
-  getAppBankDetails
+  getAppBankDetails,
+  getStoreDetails
 } = require('../controllers/settings.controller');
 
 // Get all active advertising
@@ -22,5 +23,8 @@ router.get('/app-support', getAppSupport);
 
 // Get app bank details and other information
 router.get('/app-bank-details', getAppBankDetails);
+
+// Store header + section visibility for Products screen
+router.get('/store-details', getStoreDetails);
 
 module.exports = router; 

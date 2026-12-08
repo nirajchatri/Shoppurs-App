@@ -12,11 +12,15 @@ import 'features/product/product_list_page.dart';
 import 'features/product/product_detail_page.dart';
 import 'features/product/edit_product_page.dart';
 import 'features/product/add_product_page.dart';
+import 'features/product/brand_products_page.dart';
 import 'features/orders/orders_page.dart';
 import 'features/orders/order_details_page.dart';
 import 'features/orders/employee_orders_page.dart';
+import 'features/orders/dsr_detail_page.dart';
+import 'features/orders/employee_dsr_page.dart';
 import 'features/retailers/retailer_list_page.dart';
 import 'features/retailers/retailer_detail_page.dart';
+import 'features/retailers/retailer_all_orders_page.dart';
 import 'features/retailers/self_retailer_detail_page.dart';
 import 'features/retailers/edit_retailer_page.dart';
 import 'features/retailers/admin_edit_retailer_page.dart';
@@ -29,14 +33,19 @@ import 'features/home/profile_page.dart';
 import 'features/profile/address_list_page.dart';
 import 'features/profile/add_address_page.dart';
 import 'features/profile/edit_profile_page.dart';
+import 'features/profile/wishlist_page.dart';
 import 'features/notifications/notification_page.dart';
+import 'features/help/help_support_page.dart';
 import 'features/admin/manage_users_page.dart';
 import 'features/admin/category_management_page.dart';
+import 'features/admin/subcategory_management_page.dart';
+import 'features/admin/brand_management_page.dart';
+import 'features/admin/advertisement_management_page.dart';
+import 'features/admin/store_details_page.dart';
 import 'features/admin/user_management_page.dart';
-import 'features/admin/create_user_page.dart';
-import 'features/admin/user_details_page.dart';
 import 'features/admin/low_stock_products_page.dart';
 import 'features/common/customer_leads_page.dart';
+import 'features/common/store_settings_hub.dart';
 import 'startup_page.dart';
 import 'debug_helper.dart';
 import 'services/http_client.dart';
@@ -47,9 +56,9 @@ import 'services/notification_service.dart';
 // Background message handler (must be top-level function) - Temporarily disabled for iOS build
 // @pragma('vm:entry-point')
 // Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-//   print('🔥 Background Message: ${message.notification?.title}');
-//   print('🔥 Background Message Body: ${message.notification?.body}');
-//   print('🔥 Background Message Data: ${message.data}');
+//   debugPrint('🔥 Background Message: ${message.notification?.title}');
+//   debugPrint('🔥 Background Message Body: ${message.notification?.body}');
+//   debugPrint('🔥 Background Message Data: ${message.data}');
 // }
 
 void main() async {
@@ -73,17 +82,17 @@ void main() async {
   // Check connectivity on startup (for mobile)
   try {
     final connectivityStatus = await ConnectivityService.checkConnectivity();
-    print('Startup Connectivity Status: ${connectivityStatus.message}');
+    debugPrint('Startup Connectivity Status: ${connectivityStatus.message}');
   } catch (e) {
-    print('Connectivity check failed: $e');
+    debugPrint('Connectivity check failed: $e');
   }
   
   // Initialize Firebase Cloud Messaging - Temporarily disabled for iOS build
   // try {
   //   await NotificationService.initialize();
-  //   print('🔥 Firebase Messaging initialized successfully');
+  //   debugPrint('🔥 Firebase Messaging initialized successfully');
   // } catch (e) {
-  //   print('🔥 Firebase Messaging initialization failed: $e');
+  //   debugPrint('🔥 Firebase Messaging initialization failed: $e');
   // }
   
   runApp(const ShoppursShopApp());
@@ -109,36 +118,59 @@ class ShoppursShopApp extends StatelessWidget {
       routes: {
         '/': (context) => const StartupPage(),
         '/onboarding': (context) => const OnboardingPage(),
-        '/signup': (context) => SignupPage(),
-        '/login': (context) => LoginPage(),
-        '/otp-verify': (context) => OtpVerifyPage(),
+        '/signup': (context) => const SignupPage(),
+        '/login': (context) => const LoginPage(),
+        '/otp-verify': (context) => const OtpVerifyPage(),
         '/reset-password': (context) => const ResetPasswordPage(),
         '/verify-reset-otp': (context) => const VerifyResetOtpPage(),
         '/new-password': (context) => const NewPasswordPage(),
-        '/product-list': (context) => ProductListPage(),
-        '/product-detail': (context) => ProductDetailPage(),
+        '/product-list': (context) => const ProductListPage(),
+        '/product-detail': (context) => const ProductDetailPage(),
         '/edit-product': (context) => const EditProductPage(),
         '/add-product': (context) => const AddProductPage(),
-        '/orders': (context) => OrdersPage(),
+        '/brand-products': (context) {
+          final args = ModalRoute.of(context)?.settings.arguments;
+          final map = args is Map ? Map<String, dynamic>.from(args) : <String, dynamic>{};
+          final brandId = map['brandId'] is int
+              ? map['brandId'] as int
+              : int.tryParse(map['brandId']?.toString() ?? '') ?? 0;
+          return BrandProductsPage(
+            brandId: brandId,
+            brandName: map['brandName']?.toString(),
+            brandImage: map['brandImage']?.toString(),
+          );
+        },
+        '/orders': (context) => const OrdersPage(),
+        '/all-orders': (context) => const OrdersPage(showAllOrders: true),
         '/order-details': (context) => const OrderDetailsPage(),
         '/employee-orders': (context) => const EmployeeOrdersPage(),
-        '/retailers': (context) => RetailerListPage(),
-        '/retailer-detail': (context) => RetailerDetailPage(),
+        '/dsr-detail': (context) => const DsrDetailPage(),
+        '/employee-dsr': (context) => const EmployeeDsrPage(),
+        '/retailers': (context) => const RetailerListPage(),
+        '/retailer-detail': (context) => const RetailerDetailPage(),
+        '/retailer-all-orders': (context) => const RetailerAllOrdersPage(),
         '/self-retailer-detail': (context) => const SelfRetailerDetailPage(),
         '/edit-retailer': (context) => const EditRetailerPage(),
         '/admin-edit-retailer': (context) => const AdminEditRetailerPage(),
         '/retailer-selection': (context) => const RetailerSelectionPage(),
-        '/home': (context) => HomePage(),
-        '/cart': (context) => CartPage(),
-        '/payment': (context) => PaymentPage(),
+        '/home': (context) => const HomePage(),
+        '/cart': (context) => const CartPage(),
+        '/payment': (context) => const PaymentPage(),
         '/search': (context) => const SearchPage(),
         '/profile': (context) => const ProfilePage(),
         '/edit-profile': (context) => const EditProfilePage(),
+        '/wishlist': (context) => const WishlistPage(),
         '/address-list': (context) => const AddressListPage(),
         '/add-address': (context) => const AddAddressPage(),
         '/notifications': (context) => const NotificationPage(),
+        '/help': (context) => const HelpSupportPage(),
         '/manage-users': (context) => const ManageUsersPage(),
         '/category-management': (context) => const CategoryManagementPage(),
+        '/subcategory-management': (context) => const SubCategoryManagementPage(),
+        '/brand-management': (context) => const BrandManagementPage(),
+        '/store-settings': (context) => const StoreSettingsHub(),
+        '/advertisement-management': (context) => const AdvertisementManagementPage(),
+        '/store-details': (context) => const StoreDetailsPage(),
         '/user-management': (context) => const UserManagementPage(),
         '/customer-leads': (context) => const CustomerLeadsPage(),
         '/low-stock-products': (context) => const LowStockProductsPage(),

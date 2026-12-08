@@ -1,12 +1,34 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
+import '../config/api_config.dart';
 import 'error_handler.dart';
 
 class HttpClient {
-  static const String baseUrl = 'https://api.shoppurs.in';
+  static String get baseUrl => ApiConfig.baseUrl;
   static const Duration timeoutDuration = Duration(seconds: 30);
+
+  static Uri buildUri(String endpoint) {
+    final raw = '$baseUrl$endpoint';
+    try {
+      return Uri.parse(raw);
+    } catch (_) {
+      final queryIndex = endpoint.indexOf('?');
+      if (queryIndex < 0) {
+        return Uri.parse('$baseUrl${Uri.encodeFull(endpoint)}');
+      }
+      final path = endpoint.substring(0, queryIndex);
+      final query = endpoint.substring(queryIndex + 1);
+      final encodedQuery = query.split('&').map((pair) {
+        final eq = pair.indexOf('=');
+        if (eq < 0) return Uri.encodeQueryComponent(pair);
+        final key = pair.substring(0, eq);
+        final value = pair.substring(eq + 1);
+        return '${Uri.encodeQueryComponent(key)}=${Uri.encodeQueryComponent(value)}';
+      }).join('&');
+      return Uri.parse('$baseUrl$path?$encodedQuery');
+    }
+  }
 
   static http.Client _client = http.Client();
   static BuildContext? _context;
@@ -29,7 +51,7 @@ class HttpClient {
     String? token,
     BuildContext? context,
   }) async {
-    final uri = Uri.parse('$baseUrl$endpoint');
+    final uri = buildUri(endpoint);
     final requestHeaders = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'application/json',
@@ -40,15 +62,15 @@ class HttpClient {
       requestHeaders['Authorization'] = 'Bearer $token';
     }
 
-    print('Making GET request to: $uri');
+    debugPrint('Making GET request to: $uri');
     
     try {
       final response = await _client
           .get(uri, headers: requestHeaders)
           .timeout(timeoutDuration);
       
-      print('Response status: ${response.statusCode}');
-      print('Response body: ${response.body}');
+      debugPrint('Response status: ${response.statusCode}');
+      debugPrint('Response body: ${response.body}');
       
       // Use ErrorHandler to process response
       return ErrorHandler.handleHttpResponse(
@@ -57,7 +79,7 @@ class HttpClient {
         context: context ?? _context,
       );
     } catch (error) {
-      print('Error in GET request: $error');
+      debugPrint('Error in GET request: $error');
       
       // Use ErrorHandler to handle network errors
       return await ErrorHandler.handleNetworkError(
@@ -76,7 +98,7 @@ class HttpClient {
     Map<String, dynamic>? body,
     BuildContext? context,
   }) async {
-    final uri = Uri.parse('$baseUrl$endpoint');
+    final uri = buildUri(endpoint);
     final requestHeaders = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'application/json',
@@ -87,9 +109,9 @@ class HttpClient {
       requestHeaders['Authorization'] = 'Bearer $token';
     }
 
-    print('Making POST request to: $uri');
+    debugPrint('Making POST request to: $uri');
     if (body != null) {
-      print('Request body: ${jsonEncode(body)}');
+      debugPrint('Request body: ${jsonEncode(body)}');
     }
     
     try {
@@ -101,8 +123,8 @@ class HttpClient {
           )
           .timeout(timeoutDuration);
       
-      print('Response status: ${response.statusCode}');
-      print('Response body: ${response.body}');
+      debugPrint('Response status: ${response.statusCode}');
+      debugPrint('Response body: ${response.body}');
       
       // Use ErrorHandler to process response
       return ErrorHandler.handleHttpResponse(
@@ -111,7 +133,7 @@ class HttpClient {
         context: context ?? _context,
       );
     } catch (error) {
-      print('Error in POST request: $error');
+      debugPrint('Error in POST request: $error');
       
       // Use ErrorHandler to handle network errors
       return await ErrorHandler.handleNetworkError(
@@ -130,7 +152,7 @@ class HttpClient {
     Map<String, dynamic>? body,
     BuildContext? context,
   }) async {
-    final uri = Uri.parse('$baseUrl$endpoint');
+    final uri = buildUri(endpoint);
     final requestHeaders = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'application/json',
@@ -141,7 +163,7 @@ class HttpClient {
       requestHeaders['Authorization'] = 'Bearer $token';
     }
 
-    print('Making PUT request to: $uri');
+    debugPrint('Making PUT request to: $uri');
     
     try {
       final response = await _client
@@ -152,8 +174,8 @@ class HttpClient {
           )
           .timeout(timeoutDuration);
       
-      print('Response status: ${response.statusCode}');
-      print('Response body: ${response.body}');
+      debugPrint('Response status: ${response.statusCode}');
+      debugPrint('Response body: ${response.body}');
       
       // Use ErrorHandler to process response
       return ErrorHandler.handleHttpResponse(
@@ -162,7 +184,7 @@ class HttpClient {
         context: context ?? _context,
       );
     } catch (error) {
-      print('Error in PUT request: $error');
+      debugPrint('Error in PUT request: $error');
       
       // Use ErrorHandler to handle network errors
       return await ErrorHandler.handleNetworkError(
@@ -180,7 +202,7 @@ class HttpClient {
     String? token,
     BuildContext? context,
   }) async {
-    final uri = Uri.parse('$baseUrl$endpoint');
+    final uri = buildUri(endpoint);
     final requestHeaders = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'application/json',
@@ -191,15 +213,15 @@ class HttpClient {
       requestHeaders['Authorization'] = 'Bearer $token';
     }
 
-    print('Making DELETE request to: $uri');
+    debugPrint('Making DELETE request to: $uri');
     
     try {
       final response = await _client
           .delete(uri, headers: requestHeaders)
           .timeout(timeoutDuration);
       
-      print('Response status: ${response.statusCode}');
-      print('Response body: ${response.body}');
+      debugPrint('Response status: ${response.statusCode}');
+      debugPrint('Response body: ${response.body}');
       
       // Use ErrorHandler to process response
       return ErrorHandler.handleHttpResponse(
@@ -208,7 +230,7 @@ class HttpClient {
         context: context ?? _context,
       );
     } catch (error) {
-      print('Error in DELETE request: $error');
+      debugPrint('Error in DELETE request: $error');
       
       // Use ErrorHandler to handle network errors
       return await ErrorHandler.handleNetworkError(

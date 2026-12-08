@@ -1,4 +1,3 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'dart:convert';
@@ -45,6 +44,7 @@ class _SignupPageState extends State<SignupPage> {
       
       if (data['success'] == true) {
         // Navigate to OTP page with verificationId
+        if (!mounted) return;
         Navigator.pushNamed(
           context, 
           '/otp-verify',
@@ -157,7 +157,7 @@ class _SignupPageState extends State<SignupPage> {
                   const SizedBox(height: 20),
                   Row(
                     children: [
-                      Container(
+                      SizedBox(
                         width: 70,
                         child: TextField(
                           enabled: false,
@@ -237,7 +237,7 @@ class _SignupPageState extends State<SignupPage> {
                     height: 56,
                     child: ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Color(0xFF9B1B1B),
+                        backgroundColor: const Color(0xFF9B1B1B),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -256,9 +256,9 @@ class _SignupPageState extends State<SignupPage> {
                     ),
                   ),
                   const SizedBox(height: 18),
-                  Center(
+                  const Center(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8.0),
+                      padding: EdgeInsets.symmetric(horizontal: 8.0),
                       child: Text.rich(
                         TextSpan(
                           text: 'By clicking, you accept the ',

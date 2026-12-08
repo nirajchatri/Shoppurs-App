@@ -5,9 +5,7 @@ import '../../services/retailer_service.dart';
 import '../../widgets/common_bottom_navbar.dart';
 import '../../services/auth_service.dart';
 import '../../models/user_model.dart';
-import 'package:http/http.dart' as http;
-import 'dart:convert';
-import '../../config/api_config.dart';
+import '../../utils/app_utils.dart';
 
 class RetailerListPage extends StatefulWidget {
   const RetailerListPage({Key? key}) : super(key: key);
@@ -154,6 +152,7 @@ class _RetailerListPageState extends State<RetailerListPage> {
     if (!status.isGranted) {
       final result = await Permission.camera.request();
       if (!result.isGranted) {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Camera permission is required for QR code scanning'),
@@ -165,6 +164,7 @@ class _RetailerListPageState extends State<RetailerListPage> {
     }
 
     // Navigate to QR scanner
+    if (!mounted) return;
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -178,56 +178,36 @@ class _RetailerListPageState extends State<RetailerListPage> {
 
   Future<void> _getRetailerByQR(String qrValue) async {
     try {
-      print('Scanning QR code: $qrValue');
-      
-      Map<String, dynamic> retailerData;
-      
-      // Use different API based on user role
-      if (_user?.role.toLowerCase() == 'employee') {
-        // For employees, use the employee-specific API
-        final token = await _authService.getToken();
-        if (token == null) throw Exception('No authentication token found');
-        
-        final response = await http.get(
-          Uri.parse('${ApiConfig.baseUrl}/api/employee/get-retailer-by-phone/$qrValue'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-        );
-        
-        final data = jsonDecode(response.body);
-        
-        if (data['success'] == true) {
-          retailerData = data['data'];
-        } else {
-          throw Exception(data['message'] ?? 'Retailer not found');
-        }
-      } else {
-        // For admin and other roles, use the existing service method
-        retailerData = await _retailerService.getRetailerByPhone(qrValue);
+      final phone = normalizePhoneFromQr(qrValue);
+      debugPrint('Scanning QR code: $qrValue -> $phone');
+
+      final retailerData = await _retailerService.getRetailerByPhone(phone);
+      final phoneNumber = retailerData['RET_MOBILE_NO']?.toString() ?? phone;
+      final shopName = retailerData['RET_SHOP_NAME']?.toString() ??
+          retailerData['RET_NAME']?.toString() ??
+          '';
+
+      await _retailerService.storeSelectedRetailerPhone(phoneNumber);
+      if (shopName.isNotEmpty) {
+        await _retailerService.storeSelectedRetailerShopName(shopName);
       }
-      
-      print('Retailer found: ${retailerData['RET_NAME']}');
-      
-      if (mounted) {
-        // Navigate to retailer detail page
-        Navigator.pushNamed(
-          context,
-          '/retailer-detail',
-          arguments: retailerData['RET_ID'],
-        );
-        
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Retailer found: ${retailerData['RET_NAME']}'),
-            backgroundColor: Colors.green,
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
+
+      debugPrint('Retailer found: ${retailerData['RET_NAME']}');
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Selected retailer: ${retailerData['RET_NAME']}'),
+          backgroundColor: Colors.green,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+
+      // After scanning, go to order cart with retailer selected
+      Navigator.pushNamed(context, '/cart');
     } catch (e) {
-      print('Error in _getRetailerByQR: $e');
+      debugPrint('Error in _getRetailerByQR: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -273,24 +253,15 @@ class _RetailerListPageState extends State<RetailerListPage> {
                     decoration: InputDecoration(
                       hintText: 'Search by name, shop, or mobile',
                       prefixIcon: const Icon(Icons.search),
-                      suffixIcon: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.qr_code_scanner),
-                            onPressed: _openQRScanner,
-                            tooltip: 'Scan QR Code',
-                          ),
-                          if (_searchController.text.isNotEmpty)
-                            IconButton(
+                      suffixIcon: _searchController.text.isNotEmpty
+                          ? IconButton(
                               icon: const Icon(Icons.clear),
                               onPressed: () {
                                 _searchController.clear();
                                 _onSearchChanged();
                               },
-                            ),
-                        ],
-                      ),
+                            )
+                          : null,
                       filled: true,
                       fillColor: Colors.white,
                       contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
@@ -300,6 +271,23 @@ class _RetailerListPageState extends State<RetailerListPage> {
                       ),
                     ),
                     onChanged: (value) => _onSearchChanged(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Material(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  child: InkWell(
+                    onTap: _openQRScanner,
+                    borderRadius: BorderRadius.circular(12),
+                    child: const SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Icon(
+                        Icons.qr_code_scanner,
+                        color: Color(0xFF9B1B1B),
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -371,7 +359,7 @@ class _RetailerListPageState extends State<RetailerListPage> {
                                         borderRadius: BorderRadius.circular(8),
                                         child: retailer['RET_PHOTO'] != null && retailer['RET_PHOTO'].toString().isNotEmpty
                                             ? Image.network(
-                                                retailer['RET_PHOTO'],
+                                                mediaUrl(retailer['RET_PHOTO'], folder: 'retailers/profiles'),
                                                 width: 120,
                                                 height: 90,
                                                 fit: BoxFit.cover,
@@ -463,11 +451,14 @@ class QRScannerPage extends StatefulWidget {
   }) : super(key: key);
 
   @override
-  _QRScannerPageState createState() => _QRScannerPageState();
+  State<QRScannerPage> createState() => _QRScannerPageState();
 }
 
 class _QRScannerPageState extends State<QRScannerPage> {
-  MobileScannerController cameraController = MobileScannerController();
+  final MobileScannerController cameraController = MobileScannerController(
+    detectionSpeed: DetectionSpeed.unrestricted,
+    facing: CameraFacing.back,
+  );
   bool isProcessing = false;
 
   @override
@@ -521,6 +512,7 @@ class _QRScannerPageState extends State<QRScannerPage> {
         children: [
           MobileScanner(
             controller: cameraController,
+            fit: BoxFit.cover,
             onDetect: (capture) async {
               if (!isProcessing) {
                 final List<Barcode> barcodes = capture.barcodes;
@@ -532,7 +524,7 @@ class _QRScannerPageState extends State<QRScannerPage> {
                     });
                     
                     try {
-                      print('QR Code detected: ${barcode.rawValue!}');
+                      debugPrint('QR Code detected: ${barcode.rawValue!}');
                       
                       // Close the scanner first
                       Navigator.pop(context);
@@ -540,7 +532,7 @@ class _QRScannerPageState extends State<QRScannerPage> {
                       // Then call the callback function
                       await widget.onQRScanned(barcode.rawValue!);
                     } catch (e) {
-                      print('Error processing QR code: $e');
+                      debugPrint('Error processing QR code: $e');
                       // Reset processing state on error
                       if (mounted) {
                         setState(() {
@@ -553,19 +545,11 @@ class _QRScannerPageState extends State<QRScannerPage> {
               }
             },
           ),
-          // Overlay with scanning area
-          Container(
-            decoration: ShapeDecoration(
-              shape: ScannerOverlayShape(
-                borderColor: const Color(0xFF9B1B1B),
-                borderRadius: 10,
-                borderLength: 30,
-                borderWidth: 4,
-                cutOutSize: 250,
-              ),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(painter: _RetailerFullFrameCornerPainter()),
             ),
           ),
-          // Instructions
           Positioned(
             bottom: 100,
             left: 0,
@@ -573,13 +557,16 @@ class _QRScannerPageState extends State<QRScannerPage> {
             child: Container(
               padding: const EdgeInsets.all(16),
               child: Text(
-                isProcessing 
-                    ? 'Processing...' 
-                    : 'Place the QR code inside the frame to scan',
+                isProcessing
+                    ? 'Processing...'
+                    : 'Point the camera at a QR code to scan',
                 style: TextStyle(
                   color: isProcessing ? Colors.yellow : Colors.white,
                   fontSize: 16,
                   fontWeight: FontWeight.w500,
+                  shadows: const [
+                    Shadow(color: Colors.black54, blurRadius: 6),
+                  ],
                 ),
                 textAlign: TextAlign.center,
               ),
@@ -589,6 +576,36 @@ class _QRScannerPageState extends State<QRScannerPage> {
       ),
     );
   }
+}
+
+class _RetailerFullFrameCornerPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFF9B1B1B)
+      ..strokeWidth = 4
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    const inset = 24.0;
+    const len = 36.0;
+    const left = inset;
+    const top = inset + 40;
+    final right = size.width - inset;
+    final bottom = size.height - inset - 80;
+
+    canvas.drawLine(const Offset(left, top), const Offset(left + len, top), paint);
+    canvas.drawLine(const Offset(left, top), const Offset(left, top + len), paint);
+    canvas.drawLine(Offset(right, top), Offset(right - len, top), paint);
+    canvas.drawLine(Offset(right, top), Offset(right, top + len), paint);
+    canvas.drawLine(Offset(left, bottom), Offset(left + len, bottom), paint);
+    canvas.drawLine(Offset(left, bottom), Offset(left, bottom - len), paint);
+    canvas.drawLine(Offset(right, bottom), Offset(right - len, bottom), paint);
+    canvas.drawLine(Offset(right, bottom), Offset(right, bottom - len), paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 class ScannerOverlayShape extends ShapeBorder {
@@ -641,9 +658,7 @@ class ScannerOverlayShape extends ShapeBorder {
   @override
   void paint(Canvas canvas, Rect rect, {TextDirection? textDirection}) {
     final width = rect.width;
-    final borderWidthSize = width / 2;
     final height = rect.height;
-    final borderHeightSize = height / 2;
     final cutOutWidth =
         this.cutOutWidth < width ? this.cutOutWidth : width - borderWidth;
     final cutOutHeight =

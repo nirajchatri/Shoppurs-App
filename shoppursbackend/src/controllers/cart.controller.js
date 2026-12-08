@@ -1,4 +1,9 @@
 const { pool: db } = require('../config/database');
+const { isOnlinePayment, decrementProductStock, cartLineTotal } = require('../utils/helpers');
+
+function stockAvailable(product, requestedQty) {
+  return Number(product.PROD_QOH || 0) >= Number(requestedQty || 0);
+}
 
 const addToCart = async (req, res) => {
   try {
@@ -20,7 +25,7 @@ const addToCart = async (req, res) => {
 
     // Check if product unit exists
     const [units] = await db.promise().query(
-      'SELECT * FROM product_unit WHERE PU_ID = ? AND PU_PROD_ID = ?',
+      'SELECT * FROM product_unit WHERE PU_ID = ? AND PU_PROD_ID = ? AND PU_STATUS = "A"',
       [unitId, productId]
     );
 
@@ -36,6 +41,14 @@ const addToCart = async (req, res) => {
       'SELECT * FROM cart WHERE USER_ID = ? AND PROD_ID = ? AND UNIT_ID = ?',
       [userId, productId, unitId]
     );
+
+    const requestedQty = Number(quantity || 0) + (existingItems.length > 0 ? Number(existingItems[0].QUANTITY || 0) : 0);
+    if (!stockAvailable(products[0], requestedQty)) {
+      return res.status(400).json({
+        success: false,
+        message: `Only ${products[0].PROD_QOH} units available in stock`
+      });
+    }
 
     if (existingItems.length > 0) {
       // Update quantity if item exists
@@ -106,6 +119,14 @@ const addToCartAuto = async (req, res) => {
       [userId, productId, unitId]
     );
 
+    const requestedQty = Number(quantity || 0) + (existingItems.length > 0 ? Number(existingItems[0].QUANTITY || 0) : 0);
+    if (!stockAvailable(products[0], requestedQty)) {
+      return res.status(400).json({
+        success: false,
+        message: `Only ${products[0].PROD_QOH} units available in stock`
+      });
+    }
+
     if (existingItems.length > 0) {
       // Update quantity if item exists
       await db.promise().query(
@@ -130,7 +151,7 @@ const addToCartAuto = async (req, res) => {
         unitValue: selectedUnit.PU_PROD_UNIT_VALUE,
         quantity: quantity,
         rate: selectedUnit.PU_PROD_RATE,
-        total: selectedUnit.PU_PROD_RATE * quantity
+        total: cartLineTotal(selectedUnit.PU_PROD_RATE, quantity, selectedUnit.PU_PROD_UNIT_VALUE)
       }
     });
   } catch (error) {
@@ -207,6 +228,14 @@ const addToCartByBarcode = async (req, res) => {
       [userId, productId, unitId]
     );
 
+    const requestedQty = Number(quantity || 0) + (existingItems.length > 0 ? Number(existingItems[0].QUANTITY || 0) : 0);
+    if (!stockAvailable(products[0], requestedQty)) {
+      return res.status(400).json({
+        success: false,
+        message: `Only ${products[0].PROD_QOH} units available in stock`
+      });
+    }
+
     if (existingItems.length > 0) {
       // Update quantity if item exists
       await db.promise().query(
@@ -233,7 +262,7 @@ const addToCartByBarcode = async (req, res) => {
         unitValue: selectedUnit.PU_PROD_UNIT_VALUE,
         quantity: quantity,
         rate: selectedUnit.PU_PROD_RATE,
-        total: selectedUnit.PU_PROD_RATE * quantity
+        total: cartLineTotal(selectedUnit.PU_PROD_RATE, quantity, selectedUnit.PU_PROD_UNIT_VALUE)
       }
     });
   } catch (error) {
@@ -341,7 +370,7 @@ const editCartUnit = async (req, res) => {
           unitName: newUnit.PU_PROD_UNIT,
           unitValue: newUnit.PU_PROD_UNIT_VALUE,
           rate: newUnit.PU_PROD_RATE,
-          total: newUnit.PU_PROD_RATE * newQuantity
+          total: cartLineTotal(newUnit.PU_PROD_RATE, newQuantity, newUnit.PU_PROD_UNIT_VALUE)
         }
       });
     }
@@ -395,7 +424,7 @@ const fetchCart = async (req, res) => {
       FROM cart c
       JOIN product_master p ON c.PROD_ID = p.PROD_ID
       JOIN product_unit pu ON c.UNIT_ID = pu.PU_ID
-      WHERE c.USER_ID = ? AND p.DEL_STATUS != 'Y'
+      WHERE c.USER_ID = ? AND (p.DEL_STATUS IS NULL OR p.DEL_STATUS != 'Y')
     `, [userId]);
 
     // Fetch default address
@@ -451,7 +480,7 @@ const fetchCart = async (req, res) => {
 
     // Calculate totals using PU_PROD_RATE
     const cartTotal = cartItems.reduce((total, item) => {
-      return total + (item.PU_PROD_RATE * item.QUANTITY);
+      return total + cartLineTotal(item.PU_PROD_RATE, item.QUANTITY, item.PU_PROD_UNIT_VALUE);
     }, 0);
 
     // Format response with nested product and unit details
@@ -492,7 +521,7 @@ const fetchCart = async (req, res) => {
         status: item.PU_STATUS
       },
       availableUnits: allUnitsMap[item.PROD_ID] || [],
-      itemTotal: item.PU_PROD_RATE * item.QUANTITY
+      itemTotal: cartLineTotal(item.PU_PROD_RATE, item.QUANTITY, item.PU_PROD_UNIT_VALUE)
     }));
 
     res.json({
@@ -515,21 +544,22 @@ const fetchCart = async (req, res) => {
 
 // Place Order function
 const placeOrder = async (req, res) => {
+  const connection = await db.promise().getConnection();
   try {
     const userId = req.user.userId;
-    const { addressId, paymentMethod, notes } = req.body;
+    const { addressId, paymentMethod, notes, razorpay_payment_id, razorpay_order_id } = req.body;
+    const onlinePayment = isOnlinePayment(paymentMethod);
 
-    // Start transaction
-    await db.promise().query('START TRANSACTION');
+    await connection.beginTransaction();
 
     try {
       // Get user's mobile and name
-      const [userInfo] = await db.promise().query(`
-        SELECT MOBILE, USERNAME FROM user_info WHERE USER_ID = ?
+      const [userInfo] = await connection.query(`
+        SELECT MOBILE, USERNAME, EMAIL FROM user_info WHERE USER_ID = ?
       `, [userId]);
 
       if (userInfo.length === 0) {
-        await db.promise().query('ROLLBACK');
+        await connection.rollback();
         return res.status(404).json({
           success: false,
           message: 'User not found'
@@ -540,7 +570,7 @@ const placeOrder = async (req, res) => {
       const userName = userInfo[0].USERNAME;
 
       // Get cart items with complete product details
-            const [cartItems] = await db.promise().query(`
+            const [cartItems] = await connection.query(`
       SELECT c.*, p.PROD_NAME, p.PROD_MRP, p.PROD_SP, p.PROD_CODE,
              p.PROD_DESC, p.PROD_CGST, p.PROD_IGST, p.PROD_SGST,
              p.PROD_IMAGE_1, p.PROD_IMAGE_2, p.PROD_IMAGE_3, p.IS_BARCODE_AVAILABLE,
@@ -552,7 +582,7 @@ const placeOrder = async (req, res) => {
     `, [userId]);
 
       if (cartItems.length === 0) {
-        await db.promise().query('ROLLBACK');
+        await connection.rollback();
         return res.status(400).json({
           success: false,
           message: 'Cart is empty'
@@ -562,13 +592,13 @@ const placeOrder = async (req, res) => {
       // Get address details
       let orderAddress = null;
       if (addressId) {
-        const [address] = await db.promise().query(
+        const [address] = await connection.query(
           'SELECT * FROM customer_address WHERE ADDRESS_ID = ? AND USER_ID = ?',
           [addressId, userId]
         );
         
         if (address.length === 0) {
-          await db.promise().query('ROLLBACK');
+          await connection.rollback();
           return res.status(404).json({
             success: false,
             message: 'Address not found'
@@ -577,13 +607,13 @@ const placeOrder = async (req, res) => {
         orderAddress = address[0];
       } else {
         // Use default address
-        const [defaultAddr] = await db.promise().query(
-          'SELECT * FROM customer_address WHERE USER_ID = ? AND IS_DEFAULT = 1 AND DEL_STATUS != "Y" LIMIT 1',
+        const [defaultAddr] = await connection.query(
+          'SELECT * FROM customer_address WHERE USER_ID = ? AND IS_DEFAULT = 1 AND (DEL_STATUS IS NULL OR DEL_STATUS != "Y") LIMIT 1',
           [userId]
         );
         
         if (defaultAddr.length === 0) {
-          await db.promise().query('ROLLBACK');
+          await connection.rollback();
           return res.status(400).json({
             success: false,
             message: 'No default address found. Please select an address.'
@@ -594,7 +624,7 @@ const placeOrder = async (req, res) => {
 
       // Calculate order total and total quantity
       const orderTotal = cartItems.reduce((total, item) => {
-        return total + (item.PU_PROD_RATE * item.QUANTITY);
+        return total + cartLineTotal(item.PU_PROD_RATE, item.QUANTITY, item.PU_PROD_UNIT_VALUE);
       }, 0);
 
       const totalQuantity = cartItems.reduce((total, item) => {
@@ -603,17 +633,17 @@ const placeOrder = async (req, res) => {
 
       // Generate order number and transaction ID
       const orderNumber = 'ORD' + Date.now();
-      const transactionId = 'TXN' + Date.now();
+      const transactionId = razorpay_payment_id || razorpay_order_id || ('TXN' + Date.now());
 
       // Get retailer info based on user's mobile
-      const [retailerInfo] = await db.promise().query(`
+      const [retailerInfo] = await connection.query(`
         SELECT RET_ID FROM retailer_info 
         WHERE RET_MOBILE_NO = ? AND RET_DEL_STATUS != 'Y' 
         LIMIT 1
       `, [userMobile]);
 
       // Create order in cust_order table
-      const [orderResult] = await db.promise().query(`
+      const [orderResult] = await connection.query(`
         INSERT INTO cust_order (
           CO_NO, CO_TRANS_ID, CO_DATE, CO_DELIVERY_NOTE, CO_DELIVERY_MODE, 
           CO_PAYMENT_MODE, CO_IMAGE, PAYMENT_IMAGE, CO_RET_ID, CO_CUST_CODE, CO_CUST_NAME, 
@@ -637,25 +667,28 @@ const placeOrder = async (req, res) => {
 
       // Create order items in cust_order_details table
       for (const item of cartItems) {
-        await db.promise().query(`
+        await connection.query(`
           INSERT INTO cust_order_details (
             COD_CO_ID, COD_QTY, PROD_NAME, PROD_BARCODE, PROD_DESC, 
             PROD_MRP, PROD_SP, PROD_CGST, PROD_IGST, PROD_SGST,
             PROD_IMAGE_1, PROD_IMAGE_2, PROD_IMAGE_3, PROD_CODE, 
-            PROD_ID, PROD_UNIT, IS_BARCODE_AVAILABLE
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            PROD_ID, PROD_UNIT, PROD_UNIT_VALUE, IS_BARCODE_AVAILABLE
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [
           orderId, item.QUANTITY, item.PROD_NAME || '', '', // Empty barcode - PROD_BARCODE field doesn't exist in product table
           item.PROD_DESC || '', item.PROD_MRP || 0, item.PU_PROD_RATE,
           item.PROD_CGST || 0, item.PROD_IGST || 0, item.PROD_SGST || 0, // Use actual GST values from product
           item.PROD_IMAGE_1 || '', item.PROD_IMAGE_2 || '', item.PROD_IMAGE_3 || '',
           item.PROD_CODE || '', item.PROD_ID, item.PU_PROD_UNIT,
+          item.PU_PROD_UNIT_VALUE || 1,
           item.IS_BARCODE_AVAILABLE || 0 // Use actual IS_BARCODE_AVAILABLE from product
         ]);
       }
 
+      await decrementProductStock(connection, cartItems);
+
       // Create payment record in cust_payment table
-      await db.promise().query(`
+      await connection.query(`
         INSERT INTO cust_payment (
           PAYMENT_TRANSACTION_ID, PAYMENT_TRANSACTION_TYPE, PAYMENT_MERCHANT_ID,
           PAYMENT_AMOUNT, PAYMENT_PAYMENT_METHOD, PAYMENT_PAYMENT_MODE, PAYMENT_STATUS, 
@@ -669,15 +702,15 @@ const placeOrder = async (req, res) => {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
       `, [
         transactionId, // PAYMENT_TRANSACTION_ID
-        paymentMethod === 'online' ? 'online_payment' : 'cash_on_delivery', // PAYMENT_TRANSACTION_TYPE
+        onlinePayment ? 'online_payment' : 'cash_on_delivery', // PAYMENT_TRANSACTION_TYPE
         'ShoppursShop_001', // PAYMENT_MERCHANT_ID (default merchant ID)
         orderTotal, // PAYMENT_AMOUNT
         paymentMethod || 'cod', // PAYMENT_PAYMENT_METHOD
         paymentMethod || 'cod', // PAYMENT_PAYMENT_MODE
-        paymentMethod === 'online' ? 'pending' : 'cod', // PAYMENT_STATUS
-        paymentMethod === 'online' ? 'Payment pending verification' : 'Cash on delivery order created', // PAYMENT_STATUS_MESSAGE
-        paymentMethod === 'online' ? '100' : '200', // PAYMENT_RESPONSE_CODE (100=pending, 200=COD)
-        paymentMethod === 'online' ? 'Payment submitted successfully' : 'COD order created', // PAYMENT_RESPONSE_MESSAGE
+        onlinePayment ? 'pending' : 'cod', // PAYMENT_STATUS
+        onlinePayment ? 'Payment pending verification' : 'Cash on delivery order created', // PAYMENT_STATUS_MESSAGE
+        onlinePayment ? '100' : '200', // PAYMENT_RESPONSE_CODE (100=pending, 200=COD)
+        onlinePayment ? 'Payment submitted successfully' : 'COD order created', // PAYMENT_RESPONSE_MESSAGE
         orderNumber, // PAYMENT_PAYMENT_INVOICE_NO
         'INR', // PAYMENT_CURRENCY_CODE
         userName, // PAYMENT_DELIVERY_NAME
@@ -697,10 +730,10 @@ const placeOrder = async (req, res) => {
       ]);
 
       // Clear cart
-      await db.promise().query('DELETE FROM cart WHERE USER_ID = ?', [userId]);
+      await connection.query('DELETE FROM cart WHERE USER_ID = ?', [userId]);
 
       // Commit transaction
-      await db.promise().query('COMMIT');
+      await connection.commit();
 
       res.status(201).json({
         success: true,
@@ -722,17 +755,21 @@ const placeOrder = async (req, res) => {
       });
 
     } catch (error) {
-      await db.promise().query('ROLLBACK');
+      await connection.rollback();
       throw error;
     }
 
   } catch (error) {
     console.error('Place order error:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Error placing order',
-      error: error.message
-    });
+    if (!res.headersSent) {
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode === 400 ? error.message : 'Error placing order',
+        error: error.message
+      });
+    }
+  } finally {
+    connection.release();
   }
 };
 
@@ -758,6 +795,18 @@ const increaseQuantity = async (req, res) => {
 
     const cartItem = cartItems[0];
     const unitValue = cartItem.PU_PROD_UNIT_VALUE;
+    const nextQuantity = Number(cartItem.QUANTITY || 0) + Number(unitValue || 1);
+
+    const [products] = await db.promise().query(
+      'SELECT PROD_QOH FROM product_master WHERE PROD_ID = ?',
+      [cartItem.PROD_ID]
+    );
+    if (!products.length || !stockAvailable(products[0], nextQuantity)) {
+      return res.status(400).json({
+        success: false,
+        message: `Only ${products[0]?.PROD_QOH || 0} units available in stock`
+      });
+    }
 
     // Increase quantity by unit value
     await db.promise().query(
@@ -780,7 +829,7 @@ const increaseQuantity = async (req, res) => {
       data: {
         cartId: updatedItem[0].CART_ID,
         quantity: updatedItem[0].QUANTITY,
-        itemTotal: updatedItem[0].PU_PROD_RATE * updatedItem[0].QUANTITY
+        itemTotal: cartLineTotal(updatedItem[0].PU_PROD_RATE, updatedItem[0].QUANTITY, updatedItem[0].PU_PROD_UNIT_VALUE)
       }
     });
   } catch (error) {
@@ -857,7 +906,7 @@ const decreaseQuantity = async (req, res) => {
       data: {
         cartId: updatedItem[0].CART_ID,
         quantity: updatedItem[0].QUANTITY,
-        itemTotal: updatedItem[0].PU_PROD_RATE * updatedItem[0].QUANTITY,
+        itemTotal: cartLineTotal(updatedItem[0].PU_PROD_RATE, updatedItem[0].QUANTITY, updatedItem[0].PU_PROD_UNIT_VALUE),
         removed: false
       }
     });
@@ -875,20 +924,43 @@ const getCartItemCount = async (req, res) => {
   try {
     const userId = req.user.userId;
 
-    // Get total items count and sum of quantities
+    // Remove orphaned cart rows that cannot appear in the cart UI
+    // (deleted products / missing units) so the badge never stays stuck.
+    await db.promise().query(`
+      DELETE c FROM cart c
+      LEFT JOIN product_master p ON c.PROD_ID = p.PROD_ID
+      LEFT JOIN product_unit pu ON c.UNIT_ID = pu.PU_ID
+      WHERE c.USER_ID = ?
+        AND (
+          c.QUANTITY IS NULL
+          OR c.QUANTITY <= 0
+          OR p.PROD_ID IS NULL
+          OR pu.PU_ID IS NULL
+          OR p.DEL_STATUS = 'Y'
+        )
+    `, [userId]);
+
+    // Match fetchCart filters: only valid, visible products with qty > 0
     const [result] = await db.promise().query(`
       SELECT 
-        COUNT(CART_ID) as total_items,
-        COALESCE(SUM(QUANTITY), 0) as total_quantity
-      FROM cart 
-      WHERE USER_ID = ?
+        COUNT(c.CART_ID) as total_items,
+        COALESCE(SUM(c.QUANTITY), 0) as total_quantity
+      FROM cart c
+      JOIN product_master p ON c.PROD_ID = p.PROD_ID
+      JOIN product_unit pu ON c.UNIT_ID = pu.PU_ID
+      WHERE c.USER_ID = ?
+        AND c.QUANTITY > 0
+        AND (p.DEL_STATUS IS NULL OR p.DEL_STATUS != 'Y')
     `, [userId]);
+
+    const totalItems = Number(result[0].total_items) || 0;
+    const totalQuantity = Number(result[0].total_quantity) || 0;
 
     res.json({
       success: true,
       data: {
-        totalItems: result[0].total_items,
-        totalQuantity: result[0].total_quantity
+        totalItems,
+        totalQuantity
       }
     });
   } catch (error) {

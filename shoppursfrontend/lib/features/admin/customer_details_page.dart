@@ -3,6 +3,7 @@ import '../../services/customer_service.dart';
 import '../../models/customer_model.dart';
 import '../../widgets/error_message_widget.dart';
 import 'package:intl/intl.dart';
+import 'direction_map_page.dart';
 
 class CustomerDetailsPage extends StatefulWidget {
   final int customerId;
@@ -91,7 +92,7 @@ class _CustomerDetailsPageState extends State<CustomerDetailsPage> {
               children: [
                 CircleAvatar(
                   radius: 35,
-                  backgroundColor: const Color(0xFF9B1B1B).withOpacity(0.1),
+                  backgroundColor: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                   child: Text(
                     _customer!.username.isNotEmpty 
                         ? _customer!.username[0].toUpperCase()
@@ -128,7 +129,7 @@ class _CustomerDetailsPageState extends State<CustomerDetailsPage> {
                           margin: const EdgeInsets.only(top: 8),
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                           decoration: BoxDecoration(
-                            color: Colors.green.withOpacity(0.1),
+                            color: Colors.green.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(20),
                             border: Border.all(color: Colors.green),
                           ),
@@ -264,7 +265,7 @@ class _CustomerDetailsPageState extends State<CustomerDetailsPage> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF9B1B1B).withOpacity(0.1),
+                    color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: Text(
@@ -313,90 +314,127 @@ class _CustomerDetailsPageState extends State<CustomerDetailsPage> {
     );
   }
 
-  Widget _buildAddressItem(CustomerAddress address, int index) {
-    return Container(
-      margin: EdgeInsets.only(bottom: index < _addresses.length - 1 ? 16 : 0),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: address.isDefault 
-            ? const Color(0xFF9B1B1B).withOpacity(0.05)
-            : Colors.grey.shade50,
-        border: Border.all(
-          color: address.isDefault 
-              ? const Color(0xFF9B1B1B).withOpacity(0.3)
-              : Colors.grey.shade300,
+  void _openAddressDirections(CustomerAddress address) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => DirectionMapPage(
+          destinationAddress: address.fullAddress,
+          destinationLat: address.hasCoordinates ? address.latitude : null,
+          destinationLng: address.hasCoordinates ? address.longitude : null,
         ),
-        borderRadius: BorderRadius.circular(8),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: _getAddressTypeColor(address.addressType).withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(12),
+    );
+  }
+
+  Widget _buildAddressItem(CustomerAddress address, int index) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: index < _addresses.length - 1 ? 16 : 0),
+      child: Material(
+        color: address.isDefault
+            ? const Color(0xFF9B1B1B).withValues(alpha: 0.05)
+            : Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          onTap: () => _openAddressDirections(address),
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              border: Border.all(
+                color: address.isDefault
+                    ? const Color(0xFF9B1B1B).withValues(alpha: 0.3)
+                    : Colors.grey.shade300,
+              ),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: _getAddressTypeColor(address.addressType).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        address.addressType,
+                        style: TextStyle(
+                          color: _getAddressTypeColor(address.addressType),
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (address.isDefault)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.green.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Text(
+                          'Default',
+                          style: TextStyle(
+                            color: Colors.green,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    const Spacer(),
+                    const Icon(
+                      Icons.directions,
+                      color: Color(0xFF9B1B1B),
+                      size: 22,
+                    ),
+                  ],
                 ),
-                child: Text(
-                  address.addressType,
+                const SizedBox(height: 12),
+                Text(
+                  address.fullAddress,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    color: Colors.black87,
+                  ),
+                ),
+                if (address.landmark != null && address.landmark!.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.place,
+                          size: 16,
+                          color: Colors.grey.shade600,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Landmark: ${address.landmark}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey.shade600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 10),
+                const Text(
+                  'Tap to view directions from current location',
                   style: TextStyle(
-                    color: _getAddressTypeColor(address.addressType),
                     fontSize: 12,
-                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF9B1B1B),
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              if (address.isDefault)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Text(
-                    'Default',
-                    style: TextStyle(
-                      color: Colors.green,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            address.fullAddress,
-            style: const TextStyle(
-              fontSize: 14,
-              color: Colors.black87,
+              ],
             ),
           ),
-          if (address.landmark != null && address.landmark!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.place,
-                    size: 16,
-                    color: Colors.grey.shade600,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Landmark: ${address.landmark}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.grey.shade600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -424,15 +462,15 @@ class _CustomerDetailsPageState extends State<CustomerDetailsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
+            const Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.shopping_bag,
                   color: Color(0xFF9B1B1B),
                   size: 24,
                 ),
-                const SizedBox(width: 8),
-                const Text(
+                SizedBox(width: 8),
+                Text(
                   'Order Summary',
                   style: TextStyle(
                     fontSize: 18,
@@ -497,13 +535,13 @@ class _CustomerDetailsPageState extends State<CustomerDetailsPage> {
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: [
-                    const Color(0xFF9B1B1B).withOpacity(0.1),
-                    const Color(0xFF9B1B1B).withOpacity(0.05),
+                    const Color(0xFF9B1B1B).withValues(alpha: 0.1),
+                    const Color(0xFF9B1B1B).withValues(alpha: 0.05),
                   ],
                 ),
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(
-                  color: const Color(0xFF9B1B1B).withOpacity(0.3),
+                  color: const Color(0xFF9B1B1B).withValues(alpha: 0.3),
                 ),
               ),
               child: Column(
@@ -538,9 +576,9 @@ class _CustomerDetailsPageState extends State<CustomerDetailsPage> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withOpacity(0.3)),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
       ),
       child: Column(
         children: [

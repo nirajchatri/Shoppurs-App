@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:image_picker/image_picker.dart';
 import '../../services/user_profile_service.dart';
 import '../../services/auth_service.dart';
-import '../../config/api_config.dart';
+import '../../utils/app_utils.dart';
 
 class EditProfilePage extends StatefulWidget {
   const EditProfilePage({Key? key}) : super(key: key);
@@ -45,8 +45,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
         setState(() {
           _currentProfile = profile;
           _usernameController.text = profile['USERNAME'] ?? '';
-          // Prioritize PHOTO field, fallback to photo_url
-          _currentPhotoUrl = profile['PHOTO'] ?? profile['photo_url'];
+          _currentPhotoUrl = profile['photo_url'] ?? profile['PHOTO'];
           _isLoading = false;
         });
       }
@@ -107,9 +106,9 @@ class _EditProfilePageState extends State<EditProfilePage> {
                       );
                       if (image != null) {
                         final file = File(image.path);
-                        print('Selected camera image: ${image.path}');
-                        print('File exists: ${await file.exists()}');
-                        print('File size: ${await file.length()} bytes');
+                        debugPrint('Selected camera image: ${image.path}');
+                        debugPrint('File exists: ${await file.exists()}');
+                        debugPrint('File size: ${await file.length()} bytes');
                         setState(() => _selectedImage = file);
                       }
                     },
@@ -124,12 +123,13 @@ class _EditProfilePageState extends State<EditProfilePage> {
                         maxWidth: 800,
                         maxHeight: 800,
                         imageQuality: 80,
+                        requestFullMetadata: false,
                       );
                       if (image != null) {
                         final file = File(image.path);
-                        print('Selected gallery image: ${image.path}');
-                        print('File exists: ${await file.exists()}');
-                        print('File size: ${await file.length()} bytes');
+                        debugPrint('Selected gallery image: ${image.path}');
+                        debugPrint('File exists: ${await file.exists()}');
+                        debugPrint('File size: ${await file.length()} bytes');
                         setState(() => _selectedImage = file);
                       }
                     },
@@ -156,13 +156,13 @@ class _EditProfilePageState extends State<EditProfilePage> {
     try {
       setState(() => _isSaving = true);
 
-      print('Saving profile with username: ${_usernameController.text.trim()}');
+      debugPrint('Saving profile with username: ${_usernameController.text.trim()}');
       if (_selectedImage != null) {
-        print('Selected image path: ${_selectedImage!.path}');
-        print('Selected image exists: ${await _selectedImage!.exists()}');
+        debugPrint('Selected image path: ${_selectedImage!.path}');
+        debugPrint('Selected image exists: ${await _selectedImage!.exists()}');
       }
 
-      final result = await _profileService.updateUserProfile(
+      await _profileService.updateUserProfile(
         username: _usernameController.text.trim(),
         profilePhoto: _selectedImage,
       );
@@ -176,6 +176,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
         }
         
         // Go back to profile page
+        if (!mounted) return;
         Navigator.pop(context, true); // Return true to indicate profile was updated
       }
     } catch (e) {
@@ -220,12 +221,12 @@ class _EditProfilePageState extends State<EditProfilePage> {
               color: Colors.white,
               borderRadius: BorderRadius.circular(60),
               border: Border.all(
-                color: const Color(0xFF9B1B1B).withOpacity(0.2),
+                color: const Color(0xFF9B1B1B).withValues(alpha: 0.2),
                 width: 3,
               ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withOpacity(0.1),
+                  color: Colors.black.withValues(alpha: 0.1),
                   blurRadius: 10,
                   offset: const Offset(0, 4),
                 ),
@@ -273,7 +274,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
     
     if (_currentPhotoUrl != null && _currentPhotoUrl!.isNotEmpty) {
       // Check if it's from PHOTO field (needs forward slash) or photo_url (already has slash)
-      String imageUrl = _currentPhotoUrl!;
+      String imageUrl = mediaUrl(_currentPhotoUrl, folder: 'users/profiles');
       
       return Image.network(
         imageUrl,
@@ -293,7 +294,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
       width: 114,
       height: 114,
       decoration: BoxDecoration(
-        color: const Color(0xFF9B1B1B).withOpacity(0.1),
+        color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(57),
       ),
       child: Center(
@@ -532,7 +533,7 @@ class _ImageSourceOption extends StatelessWidget {
             width: 80,
             height: 80,
             decoration: BoxDecoration(
-              color: const Color(0xFF9B1B1B).withOpacity(0.1),
+              color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(20),
             ),
             child: Icon(

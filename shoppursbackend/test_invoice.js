@@ -1,4 +1,5 @@
 const { generateInvoicePDF } = require('./src/utils/invoiceGenerator');
+const { pool } = require('./src/config/database');
 
 // Test data
 const testOrder = {
@@ -46,10 +47,11 @@ async function testInvoiceGeneration() {
     
     console.log('✅ Invoice generated successfully!');
     console.log('📁 File saved at:', filePath);
-    
   } catch (error) {
     console.error('❌ Error generating invoice:', error.message);
     console.error('Stack trace:', error.stack);
+  } finally {
+    await pool.end();
   }
 }
 

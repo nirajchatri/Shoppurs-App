@@ -15,6 +15,7 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
   final _authService = AuthService();
   
   String? _phoneNumber;
+  String? _resetToken;
   bool _isLoading = false;
   String? _errorMessage;
   bool _obscurePassword = true;
@@ -28,6 +29,7 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
       if (args != null) {
         setState(() {
           _phoneNumber = args['phoneNumber'];
+          _resetToken = args['resetToken']?.toString();
         });
       }
     });
@@ -52,6 +54,7 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
       final response = await _authService.resetPasswordWithPhone(
         _phoneNumber!,
         _passwordController.text,
+        resetToken: _resetToken,
       );
 
       if (response['success'] == true) {

@@ -5,8 +5,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:http_parser/http_parser.dart';
 import 'auth_service.dart';
 import '../config/api_config.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/http.dart' as http;
 
 class OrderService {
   final AuthService _authService = AuthService();
@@ -142,7 +140,7 @@ class OrderService {
       if (token == null) throw Exception('No authentication token found');
 
       final response = await http.get(
-        Uri.parse('$baseUrl/api/orders/search?query=$query'),
+        Uri.parse('$baseUrl/api/orders/search?query=${Uri.encodeQueryComponent(query)}'),
         headers: {
           'Authorization': 'Bearer $token',
           'Content-Type': 'application/json',
@@ -190,7 +188,7 @@ class OrderService {
       if (token == null) throw Exception('No authentication token found');
 
       final response = await http.get(
-        Uri.parse('$baseUrl/api/admin/search-orders?query=$query'),
+        Uri.parse('$baseUrl/api/admin/search-orders?query=${Uri.encodeQueryComponent(query)}'),
         headers: {
           'Authorization': 'Bearer $token',
           'Content-Type': 'application/json',
@@ -238,7 +236,7 @@ class OrderService {
       if (token == null) throw Exception('No authentication token found');
 
       final response = await http.get(
-        Uri.parse('$baseUrl/api/employee/orders/search?query=$query'),
+        Uri.parse('$baseUrl/api/employee/orders/search?query=${Uri.encodeQueryComponent(query)}'),
         headers: {
           'Authorization': 'Bearer $token',
           'Content-Type': 'application/json',

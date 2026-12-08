@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import '../../services/order_service.dart';
 import '../../services/auth_service.dart';
 import 'package:intl/intl.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../../config/api_config.dart';
+import '../../utils/app_utils.dart';
 
 class EmployeeOrdersPage extends StatefulWidget {
   const EmployeeOrdersPage({Key? key}) : super(key: key);
@@ -15,7 +15,6 @@ class EmployeeOrdersPage extends StatefulWidget {
 
 class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
     with SingleTickerProviderStateMixin {
-  final OrderService _orderService = OrderService();
   final AuthService _authService = AuthService();
   bool _isLoading = true;
   bool _isLoadingOrders = false;
@@ -26,7 +25,6 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
   Map<String, dynamic>? _selectedEmployee;
   Map<String, dynamic>? _dwrData;
   final TextEditingController _searchController = TextEditingController();
-  bool _isSearching = false;
   List<Map<String, dynamic>> _filteredEmployees = [];
   bool _showEmployeeList = true;
   
@@ -52,13 +50,11 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
     if (_searchController.text.isEmpty) {
       setState(() {
         _filteredEmployees = _employees;
-        _isSearching = false;
       });
       return;
     }
 
     setState(() {
-      _isSearching = true;
       _filteredEmployees = _employees.where((employee) {
         final searchTerm = _searchController.text.toLowerCase();
         final name = employee['USERNAME'].toString().toLowerCase();
@@ -197,10 +193,15 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
     });
   }
 
-  String _formatDate(String dateStr) {
-    final date = DateTime.parse(dateStr);
-    final formatter = DateFormat('HH:mm hrs, d MMM yyyy');
-    return formatter.format(date);
+  String _formatDate(dynamic dateStr) {
+    if (dateStr == null || dateStr.toString().isEmpty) return '';
+    try {
+      final date = parseDateTime(dateStr);
+      final formatter = DateFormat('hh:mm a, d MMM yyyy');
+      return formatter.format(date);
+    } catch (_) {
+      return dateStr.toString();
+    }
   }
 
   Color _getStatusColor(String status) {
@@ -214,6 +215,31 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
       default:
         return Colors.grey;
     }
+  }
+
+  Widget _buildEmployeeAvatar(Map<String, dynamic> employee, {double radius = 24}) {
+    final username = employee['USERNAME']?.toString() ?? '';
+    final photo = (employee['photo_url'] ?? employee['PHOTO'])?.toString();
+    final hasPhoto = photo != null && photo.isNotEmpty;
+
+    return CircleAvatar(
+      backgroundColor: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
+      radius: radius,
+      backgroundImage: hasPhoto
+          ? NetworkImage(mediaUrl(photo, folder: 'users/profiles'))
+          : null,
+      onBackgroundImageError: hasPhoto ? (_, __) {} : null,
+      child: hasPhoto
+          ? null
+          : Text(
+              username.isNotEmpty ? username[0].toUpperCase() : 'E',
+              style: TextStyle(
+                color: const Color(0xFF9B1B1B),
+                fontWeight: FontWeight.bold,
+                fontSize: radius * 0.75,
+              ),
+            ),
+    );
   }
 
   Widget _buildEmployeeListView() {
@@ -274,18 +300,7 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
                     padding: const EdgeInsets.all(16),
                     child: Row(
                       children: [
-                        CircleAvatar(
-                          backgroundColor: const Color(0xFF9B1B1B).withOpacity(0.1),
-                          radius: 24,
-                          child: Text(
-                            employee['USERNAME'][0].toUpperCase(),
-                            style: const TextStyle(
-                              color: Color(0xFF9B1B1B),
-                              fontWeight: FontWeight.bold,
-                              fontSize: 18,
-                            ),
-                          ),
-                        ),
+                        _buildEmployeeAvatar(employee),
                         const SizedBox(width: 16),
                         Expanded(
                           child: Column(
@@ -340,18 +355,7 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
       color: Colors.white,
       child: Row(
         children: [
-          CircleAvatar(
-            backgroundColor: const Color(0xFF9B1B1B).withOpacity(0.1),
-            radius: 24,
-            child: Text(
-              _selectedEmployee!['USERNAME'][0].toUpperCase(),
-              style: const TextStyle(
-                color: Color(0xFF9B1B1B),
-                fontWeight: FontWeight.bold,
-                fontSize: 18,
-              ),
-            ),
-          ),
+          _buildEmployeeAvatar(_selectedEmployee!),
           const SizedBox(width: 16),
           Expanded(
             child: Column(
@@ -433,7 +437,7 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'Order #${order['ORDER_NUMBER']}',
+                      'Order #${formatOrderNumber(order['ORDER_NUMBER'])}',
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 16,
@@ -442,13 +446,13 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                       decoration: BoxDecoration(
-                        color: _getStatusColor(order['ORDER_STATUS']).withOpacity(0.1),
+                        color: _getStatusColor((order['ORDER_STATUS'] ?? '').toString()).withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Text(
                         order['ORDER_STATUS'].toString().toUpperCase(),
                         style: TextStyle(
-                          color: _getStatusColor(order['ORDER_STATUS']),
+                          color: _getStatusColor((order['ORDER_STATUS'] ?? '').toString()),
                           fontWeight: FontWeight.bold,
                           fontSize: 12,
                         ),
@@ -489,7 +493,7 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      '₹${order['ORDER_TOTAL']}',
+                      '₹${formatMoney(order['ORDER_TOTAL'])}',
                       style: const TextStyle(
                         color: Color(0xFF9B1B1B),
                         fontWeight: FontWeight.bold,
@@ -548,15 +552,15 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
             margin: const EdgeInsets.all(16),
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: const Color(0xFF9B1B1B).withOpacity(0.1),
+              color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFF9B1B1B).withOpacity(0.2)),
+              border: Border.all(color: const Color(0xFF9B1B1B).withValues(alpha: 0.2)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'DWR Summary',
+                  'Daily Sales Report Summary',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 16,
@@ -592,148 +596,175 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
             separatorBuilder: (_, __) => const SizedBox(height: 8),
             itemBuilder: (context, index) {
               final dwr = dwrRecords[index];
-              return Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.grey.shade200),
-                ),
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _formatWorkDate(dwr['work_date']),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
-                                ),
-                              ),
-                              if (dwr['dwr_number'] != null)
+              return InkWell(
+                onTap: () async {
+                  final dwrId = dwr['dwr_id'];
+                  if (dwrId == null) return;
+                  await Navigator.pushNamed(
+                    context,
+                    '/dsr-detail',
+                    arguments: dwrId is int ? dwrId : int.tryParse(dwrId.toString()),
+                  );
+                  if (_selectedEmployee != null) {
+                    _loadEmployeeDwr(_selectedEmployee!['USER_ID']);
+                  }
+                },
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.grey.shade200),
+                  ),
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
                                 Text(
-                                  'DWR #${dwr['dwr_number']}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey.shade600,
+                                  _formatWorkDate(dwr['work_date']?.toString() ?? ''),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
                                   ),
                                 ),
-                            ],
+                                if (dwr['dwr_number'] != null)
+                                  Text(
+                                    'DSR #${dwr['dwr_number']}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade600,
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: _getDwrStatusColor(dwr['status']).withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              dwr['status'].toString().toUpperCase(),
+                              style: TextStyle(
+                                color: _getDwrStatusColor(dwr['status']),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      
+                      // Day Start
+                      if (dwr['day_start'] != null) ...[
+                        Row(
+                          children: [
+                            const Icon(Icons.play_circle_outline, size: 20, color: Colors.green),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Start: ${dwr['day_start']['time']} - ${dwr['day_start']['station_name'] ?? 'Unknown Station'}',
+                                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                                  ),
+                                  if (dwr['day_start']['location'] != null)
+                                    Text(
+                                      'Location: ${dwr['day_start']['location']}',
+                                      style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
+                        const SizedBox(height: 8),
+                      ],
+                      
+                      // Day End
+                      if (dwr['day_end'] != null) ...[
+                        Row(
+                          children: [
+                            const Icon(Icons.stop_circle_outlined, size: 20, color: Colors.red),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'End: ${dwr['day_end']['time']} - ${dwr['day_end']['station_name'] ?? 'Unknown Station'}',
+                                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                                  ),
+                                  if (dwr['day_end']['location'] != null)
+                                    Text(
+                                      'Location: ${dwr['day_end']['location']}',
+                                      style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      
+                      // Expenses
+                      if (dwr['expenses'] != null && dwr['expenses'] != '0.00')
+                        Row(
+                          children: [
+                            Text(
+                              'Expenses: ₹${dwr['expenses']}',
+                              style: const TextStyle(
+                                color: Color(0xFF9B1B1B),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ],
+                        ),
+                      
+                      if (dwr['remarks'] != null && dwr['remarks'].toString().isNotEmpty) ...[
+                        const SizedBox(height: 8),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: _getDwrStatusColor(dwr['status']).withOpacity(0.1),
-                            borderRadius: BorderRadius.circular(20),
+                            color: Colors.grey.shade50,
+                            borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            dwr['status'].toString().toUpperCase(),
+                            dwr['remarks'],
                             style: TextStyle(
-                              color: _getDwrStatusColor(dwr['status']),
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
+                              fontSize: 13,
+                              color: Colors.grey.shade700,
                             ),
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 12),
-                    
-                    // Day Start
-                    if (dwr['day_start'] != null) ...[
-                      Row(
-                        children: [
-                          const Icon(Icons.play_circle_outline, size: 20, color: Colors.green),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Start: ${dwr['day_start']['time']} - ${dwr['day_start']['station_name'] ?? 'Unknown Station'}',
-                                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-                                ),
-                                if (dwr['day_start']['location'] != null)
-                                  Text(
-                                    'Location: ${dwr['day_start']['location']}',
-                                    style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
                       const SizedBox(height: 8),
-                    ],
-                    
-                    // Day End
-                    if (dwr['day_end'] != null) ...[
-                      Row(
-                        children: [
-                          const Icon(Icons.stop_circle_outlined, size: 20, color: Colors.red),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'End: ${dwr['day_end']['time']} - ${dwr['day_end']['station_name'] ?? 'Unknown Station'}',
-                                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-                                ),
-                                if (dwr['day_end']['location'] != null)
-                                  Text(
-                                    'Location: ${dwr['day_end']['location']}',
-                                    style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    
-                    // Expenses
-                    if (dwr['expenses'] != null && dwr['expenses'] != '0.00')
-                      Row(
-                        children: [
-                          Text(
-                            'Expenses: ₹${dwr['expenses']}',
-                            style: const TextStyle(
-                              color: Color(0xFF9B1B1B),
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      ),
-                    
-                    if (dwr['remarks'] != null && dwr['remarks'].toString().isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade50,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
+                      Align(
+                        alignment: Alignment.centerRight,
                         child: Text(
-                          dwr['remarks'],
+                          'View details',
                           style: TextStyle(
-                            fontSize: 13,
-                            color: Colors.grey.shade700,
+                            color: Colors.grey.shade600,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                     ],
-                  ],
+                  ),
                 ),
               );
             },
@@ -768,7 +799,9 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
   }
 
   String _formatWorkDate(String dateStr) {
-    final date = DateTime.parse(dateStr);
+    if (dateStr.isEmpty) return '';
+    final date = DateTime.tryParse(dateStr)?.toLocal();
+    if (date == null) return dateStr;
     final formatter = DateFormat('EEE, d MMM yyyy');
     return formatter.format(date);
   }
@@ -784,13 +817,6 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
       default:
         return Colors.grey;
     }
-  }
-
-  String _getDataRangeText() {
-    if (_dwrData != null && _dwrData!['filters'] != null) {
-      return _dwrData!['filters']['data_limit'] ?? 'All Time';
-    }
-    return 'Last 14 days';
   }
 
   @override
@@ -860,7 +886,7 @@ class _EmployeeOrdersPageState extends State<EmployeeOrdersPage>
                               ),
                               Tab(
                                 icon: Icon(Icons.work_outline),
-                                text: 'DWR',
+                                text: 'DSR',
                               ),
                             ],
                           ),

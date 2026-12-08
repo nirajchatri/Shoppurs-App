@@ -30,7 +30,7 @@ const employeeMiddleware = async (req, res, next) => {
     const user = users[0];
     
     // Check if user has employee role
-    if (user.USER_TYPE !== 'employee') {
+    if (user.USER_TYPE !== 'employee' && user.USER_TYPE !== 'admin') {
       return res.status(403).json({
         success: false,
         message: 'Access denied. Employee privileges required.'

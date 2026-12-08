@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
@@ -233,7 +234,7 @@ class AdminService {
         throw Exception(data['message'] ?? 'Failed to fetch low stock products');
       }
     } catch (e) {
-      print('Error in getLowStockProducts: $e');
+      debugPrint('Error in getLowStockProducts: $e');
       throw Exception('Failed to fetch low stock products: $e');
     }
   }
@@ -279,7 +280,7 @@ class AdminService {
         throw Exception(data['message'] ?? 'Failed to update product stock');
       }
     } catch (e) {
-      print('Error in updateProductStock: $e');
+      debugPrint('Error in updateProductStock: $e');
       throw Exception('Failed to update product stock: $e');
     }
   }

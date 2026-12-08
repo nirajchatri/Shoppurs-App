@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
-import '../models/product_model.dart';
 import '../config/api_config.dart';
+import '../models/product_model.dart';
 import 'auth_service.dart';
 import 'http_client.dart';
 
@@ -24,6 +24,12 @@ class ProductService {
         };
       }
 
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
       final result = await HttpClient.get(
         '/api/products/category/$categoryId',
         token: token,
@@ -62,6 +68,12 @@ class ProductService {
         };
       }
 
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
       final result = await HttpClient.get(
         '/api/products/subcategory/$subCategoryId',
         token: token,
@@ -87,6 +99,100 @@ class ProductService {
     }
   }
 
+  Future<Map<String, dynamic>> getProductsByBrand(
+    int brandId, {
+    BuildContext? context,
+  }) async {
+    try {
+      final token = await _authService.getToken();
+      if (token == null) {
+        return {
+          'success': false,
+          'message': 'Please login to continue',
+        };
+      }
+
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
+
+      final result = await HttpClient.get(
+        '/api/products/brand/$brandId',
+        token: token,
+        context: context,
+      );
+
+      if (result['success'] == true && result['data'] != null) {
+        final data = Map<String, dynamic>.from(result['data'] as Map);
+        final products = (data['products'] as List? ?? [])
+            .map((item) => Product.fromJson(Map<String, dynamic>.from(item as Map)))
+            .toList();
+        return {
+          'success': true,
+          'data': {
+            'brand': data['brand'],
+            'products': products,
+          },
+          'count': result['count'] ?? products.length,
+          'message': 'Brand products loaded successfully',
+        };
+      }
+      return result;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Unable to load brand products. Please try again.',
+      };
+    }
+  }
+
+  Future<Map<String, dynamic>> updateProductBrand(
+    int productId,
+    int? brandId, {
+    BuildContext? context,
+  }) async {
+    try {
+      final token = await _authService.getToken();
+      if (token == null) {
+        return {
+          'success': false,
+          'message': 'Please login to continue',
+        };
+      }
+
+      final request = http.MultipartRequest(
+        'PUT',
+        Uri.parse('${HttpClient.baseUrl}/api/admin/edit-product/$productId'),
+      );
+      request.headers['Authorization'] = 'Bearer $token';
+      request.fields['prodBrandId'] = brandId?.toString() ?? '';
+
+      final streamedResponse = await request.send().timeout(ApiConfig.timeout);
+      final response = await http.Response.fromStream(streamedResponse);
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200 && data['success'] == true) {
+        return {
+          'success': true,
+          'message': data['message'] ?? 'Brand linked successfully',
+          'data': data['data'],
+        };
+      }
+      return {
+        'success': false,
+        'message': data['message'] ?? 'Failed to link brand',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Unable to link brand. Please try again.',
+      };
+    }
+  }
+
   Future<Map<String, dynamic>> getProductDetails(
     int productId, {
     BuildContext? context,
@@ -100,6 +206,12 @@ class ProductService {
         };
       }
 
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
       final result = await HttpClient.get(
         '/api/products/details/$productId',
         token: token,
@@ -138,11 +250,17 @@ class ProductService {
         };
       }
 
-      String endpoint = '/api/products/search?query=$query';
+      String endpoint = '/api/products/search?query=${Uri.encodeQueryComponent(query)}';
       if (subcategoryId != null) {
         endpoint += '&subcategoryId=$subcategoryId';
       }
 
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
       final result = await HttpClient.get(
         endpoint,
         token: token,
@@ -180,6 +298,12 @@ class ProductService {
         };
       }
 
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
       final result = await HttpClient.put(
         '/api/admin/edit-product/$productId',
         token: token,
@@ -209,6 +333,12 @@ class ProductService {
         };
       }
 
+      if (context != null && !context.mounted) {
+        return {
+          'success': false,
+          'message': 'Request cancelled',
+        };
+      }
       final result = await HttpClient.post(
         '/api/admin/add-product',
         token: token,
@@ -294,36 +424,36 @@ class ProductService {
         request.files.add(multipartFile);
       }
 
-      print('Sending multipart request with fields: ${request.fields.keys.toList()}');
-      print('Sending files: ${request.files.map((f) => '${f.field}: ${f.filename} (${f.contentType})').toList()}');
+      debugPrint('Sending multipart request with fields: ${request.fields.keys.toList()}');
+      debugPrint('Sending files: ${request.files.map((f) => '${f.field}: ${f.filename} (${f.contentType})').toList()}');
 
       final streamedResponse = await request.send();
       final response = await http.Response.fromStream(streamedResponse);
       
-      print('Response status: ${response.statusCode}');
-      print('Response body: ${response.body}');
+      debugPrint('Response status: ${response.statusCode}');
+      debugPrint('Response body: ${response.body}');
       
       final data = jsonDecode(response.body);
-      print('Parsed data: $data');
-      print('Success field: ${data['success']} (${data['success'].runtimeType})');
-      print('Message field: ${data['message']}');
+      debugPrint('Parsed data: $data');
+      debugPrint('Success field: ${data['success']} (${data['success'].runtimeType})');
+      debugPrint('Message field: ${data['message']}');
       
       if ((response.statusCode == 200 || response.statusCode == 201) && data['success'] == true) {
-        print('Condition met: Success response');
+        debugPrint('Condition met: Success response');
         return {
           'success': true,
           'data': data['data'],
           'message': data['message'] ?? 'Product added successfully with images',
         };
       } else {
-        print('Condition not met: Status=${response.statusCode}, Success=${data['success']}');
+        debugPrint('Condition not met: Status=${response.statusCode}, Success=${data['success']}');
         return {
           'success': false,
           'message': data['message'] ?? 'Failed to add product with images',
         };
       }
     } catch (e) {
-      print('Error in addProductWithImages: $e');
+      debugPrint('Error in addProductWithImages: $e');
       return {
         'success': false,
         'message': 'Failed to add product with images. Please try again.',
@@ -407,14 +537,14 @@ class ProductService {
         request.files.add(multipartFile);
       }
 
-      print('Updating product $productId with fields: ${request.fields.keys.toList()}');
-      print('Sending files: ${request.files.map((f) => '${f.field}: ${f.filename} (${f.contentType})').toList()}');
+      debugPrint('Updating product $productId with fields: ${request.fields.keys.toList()}');
+      debugPrint('Sending files: ${request.files.map((f) => '${f.field}: ${f.filename} (${f.contentType})').toList()}');
 
       final streamedResponse = await request.send();
       final response = await http.Response.fromStream(streamedResponse);
       
-      print('Response status: ${response.statusCode}');
-      print('Response body: ${response.body}');
+      debugPrint('Response status: ${response.statusCode}');
+      debugPrint('Response body: ${response.body}');
       
       final data = jsonDecode(response.body);
       
@@ -431,7 +561,7 @@ class ProductService {
         };
       }
     } catch (e) {
-      print('Error in updateProductWithImages: $e');
+      debugPrint('Error in updateProductWithImages: $e');
       return {
         'success': false,
         'message': 'Failed to update product with images. Please try again.',

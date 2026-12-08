@@ -10,11 +10,16 @@ const createDirectory = (dirPath) => {
 };
 
 // Create upload directories
-createDirectory('./uploads/retailers/profiles');
-createDirectory('./uploads/retailers/barcodes');
-createDirectory('./uploads/products');
-createDirectory('./uploads/orders'); // Add orders directory
-createDirectory('./uploads/users/profiles'); // Add users profiles directory
+const uploadsRoot = path.resolve(__dirname, '../../uploads');
+createDirectory(path.join(uploadsRoot, 'retailers/profiles'));
+createDirectory(path.join(uploadsRoot, 'retailers/barcodes'));
+createDirectory(path.join(uploadsRoot, 'products'));
+createDirectory(path.join(uploadsRoot, 'orders'));
+createDirectory(path.join(uploadsRoot, 'users/profiles'));
+createDirectory(path.join(uploadsRoot, 'category'));
+createDirectory(path.join(uploadsRoot, 'subcategory'));
+createDirectory(path.join(uploadsRoot, 'brands'));
+createDirectory(path.join(uploadsRoot, 'advertising'));
 
 // File filter function for images
 const imageFilter = (req, file, cb) => {
@@ -29,7 +34,7 @@ const imageFilter = (req, file, cb) => {
 // Storage configuration for retailer profile images
 const retailerProfileStorage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, './uploads/retailers/profiles');
+    cb(null, path.join(uploadsRoot, 'retailers/profiles'));
   },
   filename: (req, file, cb) => {
     // Generate unique filename: retailer_profile_timestamp_originalname
@@ -42,7 +47,7 @@ const retailerProfileStorage = multer.diskStorage({
 // Storage configuration for retailer barcode images
 const retailerBarcodeStorage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, './uploads/retailers/barcodes');
+    cb(null, path.join(uploadsRoot, 'retailers/barcodes'));
   },
   filename: (req, file, cb) => {
     // Generate unique filename: retailer_barcode_timestamp_originalname
@@ -55,7 +60,7 @@ const retailerBarcodeStorage = multer.diskStorage({
 // Storage configuration for product images
 const productImageStorage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, './uploads/products');
+    cb(null, path.join(uploadsRoot, 'products'));
   },
   filename: (req, file, cb) => {
     // Generate unique filename: product_timestamp_originalname
@@ -68,7 +73,7 @@ const productImageStorage = multer.diskStorage({
 // Storage configuration for order payment images
 const orderPaymentStorage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, './uploads/orders');
+    cb(null, path.join(uploadsRoot, 'orders'));
   },
   filename: (req, file, cb) => {
     // Generate unique filename: payment_timestamp_originalname
@@ -81,7 +86,7 @@ const orderPaymentStorage = multer.diskStorage({
 // Storage configuration for user profile images
 const userProfileStorage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, './uploads/users/profiles');
+    cb(null, path.join(uploadsRoot, 'users/profiles'));
   },
   filename: (req, file, cb) => {
     // Generate unique filename: user_profile_timestamp_originalname
@@ -97,9 +102,12 @@ const uploadRetailerProfile = multer({
   fileFilter: imageFilter,
   limits: {
     fileSize: 5 * 1024 * 1024, // 5MB limit
-    files: 1 // Only one profile image
+    files: 2 // Shop photo + owner photo
   }
-}).single('profileImage'); // Field name: profileImage
+}).fields([
+  { name: 'profileImage', maxCount: 1 }, // Shop photo (RET_PHOTO)
+  { name: 'ownerPhoto', maxCount: 1 }, // Retail owner photo (RET_OWNER_PHOTO)
+]);
 
 const uploadRetailerBarcode = multer({
   storage: retailerBarcodeStorage,
@@ -141,6 +149,105 @@ const uploadUserProfile = multer({
   }
 }).single('profilePhoto'); // Field name: profilePhoto
 
+const categoryImageStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, path.join(uploadsRoot, 'category'));
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    const extension = path.extname(file.originalname);
+    cb(null, `category_${uniqueSuffix}${extension}`);
+  }
+});
+
+const subCategoryImageStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, path.join(uploadsRoot, 'subcategory'));
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    const extension = path.extname(file.originalname);
+    cb(null, `subcategory_${uniqueSuffix}${extension}`);
+  }
+});
+
+const brandImageStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, path.join(uploadsRoot, 'brands'));
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    const extension = path.extname(file.originalname);
+    cb(null, `brand_${uniqueSuffix}${extension}`);
+  }
+});
+
+const uploadCategoryImage = multer({
+  storage: categoryImageStorage,
+  fileFilter: imageFilter,
+  limits: {
+    fileSize: 5 * 1024 * 1024,
+    files: 1
+  }
+}).single('catImage');
+
+const uploadSubCategoryImage = multer({
+  storage: subCategoryImageStorage,
+  fileFilter: imageFilter,
+  limits: {
+    fileSize: 5 * 1024 * 1024,
+    files: 1
+  }
+}).single('subCatImage');
+
+const uploadBrandImage = multer({
+  storage: brandImageStorage,
+  fileFilter: imageFilter,
+  limits: {
+    fileSize: 5 * 1024 * 1024,
+    files: 1
+  }
+}).single('brandImage');
+
+const wrapSingleImageUpload = (uploader, label) => (req, res, next) => {
+  uploader(req, res, (err) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({
+          success: false,
+          message: 'File size too large. Maximum size is 5MB.'
+        });
+      }
+      if (err.code === 'LIMIT_FILE_COUNT') {
+        return res.status(400).json({
+          success: false,
+          message: `Too many files. Only one ${label} is allowed.`
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: 'File upload error: ' + err.message
+      });
+    } else if (err) {
+      return res.status(400).json({
+        success: false,
+        message: err.message
+      });
+    }
+
+    if (req.file) {
+      req.uploadedFile = {
+        path: req.file.path,
+        filename: req.file.filename,
+        originalname: req.file.originalname,
+        size: req.file.size
+      };
+    }
+
+    next();
+  });
+};
+
 // Middleware wrapper functions with error handling
 const retailerProfileUpload = (req, res, next) => {
   uploadRetailerProfile(req, res, (err) => {
@@ -154,7 +261,7 @@ const retailerProfileUpload = (req, res, next) => {
       if (err.code === 'LIMIT_FILE_COUNT') {
         return res.status(400).json({
           success: false,
-          message: 'Too many files. Only one profile image is allowed.'
+          message: 'Too many files. Maximum two images are allowed.'
         });
       }
       return res.status(400).json({
@@ -167,15 +274,24 @@ const retailerProfileUpload = (req, res, next) => {
         message: err.message
       });
     }
-    
-    // Add file path to request object for database storage
-    if (req.file) {
-      req.uploadedFile = {
-        path: req.file.path,
-        filename: req.file.filename,
-        originalname: req.file.originalname,
-        size: req.file.size
-      };
+
+    const toUploaded = (file) => ({
+      path: file.path,
+      filename: file.filename,
+      originalname: file.originalname,
+      size: file.size,
+    });
+
+    // Shop photo (legacy field name profileImage)
+    if (req.files?.profileImage?.[0]) {
+      req.uploadedFile = toUploaded(req.files.profileImage[0]);
+    } else if (req.file) {
+      req.uploadedFile = toUploaded(req.file);
+    }
+
+    // Retail owner photo
+    if (req.files?.ownerPhoto?.[0]) {
+      req.uploadedOwnerFile = toUploaded(req.files.ownerPhoto[0]);
     }
     
     next();
@@ -341,10 +457,39 @@ const userProfileUpload = (req, res, next) => {
   });
 };
 
+const advertisingImageStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, path.join(uploadsRoot, 'advertising'));
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    const extension = path.extname(file.originalname);
+    cb(null, `advertising_${uniqueSuffix}${extension}`);
+  }
+});
+
+const uploadAdvertisingImage = multer({
+  storage: advertisingImageStorage,
+  fileFilter: imageFilter,
+  limits: {
+    fileSize: 5 * 1024 * 1024,
+    files: 1
+  }
+}).single('adImage');
+
+const categoryImageUpload = wrapSingleImageUpload(uploadCategoryImage, 'category image');
+const subCategoryImageUpload = wrapSingleImageUpload(uploadSubCategoryImage, 'subcategory image');
+const brandImageUpload = wrapSingleImageUpload(uploadBrandImage, 'brand image');
+const advertisingImageUpload = wrapSingleImageUpload(uploadAdvertisingImage, 'advertisement image');
+
 module.exports = {
   retailerProfileUpload,
   retailerBarcodeUpload,
   productImagesUpload,
   orderPaymentUpload,
-  userProfileUpload
+  userProfileUpload,
+  categoryImageUpload,
+  subCategoryImageUpload,
+  brandImageUpload,
+  advertisingImageUpload
 }; 

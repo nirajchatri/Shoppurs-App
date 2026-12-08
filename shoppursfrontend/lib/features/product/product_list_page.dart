@@ -8,13 +8,13 @@ import '../../services/category_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/cart_service.dart';
 import 'dart:async';
-import '../../widgets/barcode_scanner_widget.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../../config/api_config.dart';
 import '../../widgets/common_bottom_navbar.dart';
 import '../../widgets/qr_barcode_scanner_page.dart';
+import '../../utils/app_utils.dart';
 
 class ProductListPage extends StatefulWidget {
   const ProductListPage({Key? key}) : super(key: key);
@@ -46,9 +46,9 @@ class _ProductListPageState extends State<ProductListPage> {
   String? _subCategoryError;
   Timer? _cartCountTimer;
   int _cartCount = 0;
-  Map<int, bool> _isAddingToCart = {};
-  Map<int, int> _selectedQuantities = {};
-  Map<int, Map<String, dynamic>> _selectedUnits = {};
+  final Map<int, bool> _isAddingToCart = {};
+  final Map<int, int> _selectedQuantities = {};
+  final Map<int, Map<String, dynamic>> _selectedUnits = {};
 
   Future<void> _fetchAndSetFirstCategory() async {
     setState(() {
@@ -224,23 +224,47 @@ class _ProductListPageState extends State<ProductListPage> {
   }
 
   Future<void> _fetchCartCount() async {
-    if (_user?.role.toLowerCase() != 'customer') return;
+    final role = _user?.role.toLowerCase() ?? '';
+    if (role != 'customer' && role != 'employee') return;
     
     try {
       final cartData = await _cartService.getCartCount();
       if (mounted) {
         setState(() {
-          _cartCount = cartData['totalItems'] ?? 0;
+          // Badge = total product quantity in cart (hide when empty)
+          final qty = parseCount(cartData['totalQuantity']);
+          _cartCount = qty > 0 ? qty : 0;
         });
       }
     } catch (e) {
-      print('Error fetching cart count: $e');
+      debugPrint('Error fetching cart count: $e');
+      if (mounted) {
+        setState(() {
+          _cartCount = 0;
+        });
+      }
     }
   }
 
   void _showAddToCartDialog(Product product) {
-    int quantity = _selectedQuantities[product.id] ?? int.parse(product.units[0]['PU_PROD_UNIT_VALUE'].toString());
-    Map<String, dynamic> selectedUnit = _selectedUnits[product.id] ?? product.units[0];
+    if (product.units.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No units are available for this product'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+    final units = product.units
+        .map((unit) => unit is Map<String, dynamic> ? unit : Map<String, dynamic>.from(unit as Map))
+        .toList();
+    int quantity = _selectedQuantities[product.id] ?? parseUnitValue(unitValueOf(units[0]));
+    final previousUnitId = unitIdOf(_selectedUnits[product.id] ?? units[0]);
+    Map<String, dynamic> selectedUnit = units.firstWhere(
+      (unit) => unitIdOf(unit) == previousUnitId,
+      orElse: () => units[0],
+    );
 
     showDialog(
       context: context,
@@ -267,11 +291,11 @@ class _ProductListPageState extends State<ProductListPage> {
                       child: DropdownButton<Map<String, dynamic>>(
                         value: selectedUnit,
                         isExpanded: true,
-                        items: product.units.map<DropdownMenuItem<Map<String, dynamic>>>((unit) {
+                        items: units.map<DropdownMenuItem<Map<String, dynamic>>>((unit) {
                           return DropdownMenuItem<Map<String, dynamic>>(
                             value: unit,
                             child: Text(
-                              '${unit['PU_PROD_UNIT_VALUE']} ${unit['PU_PROD_UNIT']} - Rs. ${unit['PU_PROD_RATE']} each',
+                              '${unitValueOf(unit)} ${unitNameOf(unit)} - Rs. ${unitRateOf(unit)} each',
                               style: const TextStyle(fontSize: 14),
                             ),
                           );
@@ -280,7 +304,7 @@ class _ProductListPageState extends State<ProductListPage> {
                           if (value != null) {
                             setState(() {
                               selectedUnit = value;
-                              quantity = int.parse(value['PU_PROD_UNIT_VALUE'].toString());
+                              quantity = parseUnitValue(unitValueOf(value));
                             });
                           }
                         },
@@ -296,7 +320,7 @@ class _ProductListPageState extends State<ProductListPage> {
                       IconButton(
                         icon: const Icon(Icons.remove_circle_outline),
                         onPressed: () {
-                          final unitValue = int.parse(selectedUnit['PU_PROD_UNIT_VALUE'].toString());
+                          final unitValue = parseUnitValue(unitValueOf(selectedUnit));
                           if (quantity > unitValue) {
                             setState(() {
                               quantity -= unitValue;
@@ -318,14 +342,14 @@ class _ProductListPageState extends State<ProductListPage> {
                       IconButton(
                         icon: const Icon(Icons.add_circle_outline),
                         onPressed: () {
-                          final unitValue = int.parse(selectedUnit['PU_PROD_UNIT_VALUE'].toString());
+                          final unitValue = parseUnitValue(unitValueOf(selectedUnit));
                           setState(() {
                             quantity += unitValue;
                           });
                         },
                       ),
                       Text(
-                        selectedUnit['PU_PROD_UNIT'],
+                        unitNameOf(selectedUnit),
                         style: const TextStyle(fontSize: 14, color: Colors.grey),
                       ),
                     ],
@@ -360,9 +384,7 @@ class _ProductListPageState extends State<ProductListPage> {
                     _addToCart(
                       product,
                       quantity,
-                      selectedUnit['PU_ID'] is int 
-                          ? selectedUnit['PU_ID'] 
-                          : int.parse(selectedUnit['PU_ID'].toString()),
+                      unitIdOf(selectedUnit) ?? 0,
                     );
                   },
                 ),
@@ -379,8 +401,8 @@ class _ProductListPageState extends State<ProductListPage> {
   }
 
   double _calculateTotalPrice(int quantity, Map<String, dynamic> unit) {
-    final unitRate = double.parse(unit['PU_PROD_RATE'].toString());
-    final unitValue = int.parse(unit['PU_PROD_UNIT_VALUE'].toString());
+    final unitRate = parseDouble(unitRateOf(unit));
+    final unitValue = parseUnitValue(unitValueOf(unit));
     return (quantity / unitValue) * unitRate;
   }
 
@@ -502,11 +524,11 @@ class _ProductListPageState extends State<ProductListPage> {
 
   Future<void> _getProductByBarcode(String barcode) async {
     try {
-      print('Scanning barcode: $barcode');
+      debugPrint('Scanning barcode: $barcode');
       final token = await _authService.getToken();
       if (token == null) throw Exception('No authentication token found');
       
-      print('Making API call to: ${ApiConfig.productsGetByBarcode}');
+      debugPrint('Making API call to: ${ApiConfig.productsGetByBarcode}');
       
       // Get product by barcode
       final response = await http.post(
@@ -520,14 +542,14 @@ class _ProductListPageState extends State<ProductListPage> {
         }),
       );
 
-      print('API Response Status: ${response.statusCode}');
-      print('API Response Body: ${response.body}');
+      debugPrint('API Response Status: ${response.statusCode}');
+      debugPrint('API Response Body: ${response.body}');
 
       final data = jsonDecode(response.body);
       
       if (data['success'] == true) {
         final productId = data['data']['productId'];
-        print('Product found, navigating to product ID: $productId');
+        debugPrint('Product found, navigating to product ID: $productId');
         
         // Navigate to product detail page
         if (mounted) {
@@ -546,7 +568,7 @@ class _ProductListPageState extends State<ProductListPage> {
           );
         }
       } else {
-        print('Product not found: ${data['message']}');
+        debugPrint('Product not found: ${data['message']}');
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -558,7 +580,7 @@ class _ProductListPageState extends State<ProductListPage> {
         }
       }
     } catch (e) {
-      print('Error in _getProductByBarcode: $e');
+      debugPrint('Error in _getProductByBarcode: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -674,7 +696,7 @@ class _ProductListPageState extends State<ProductListPage> {
                                         child: ClipRRect(
                                           borderRadius: BorderRadius.circular(12),
                                                                     child: Image.network(
-                            subCat.imageUrl,
+                            mediaUrl(subCat.imageUrl, folder: 'subcategory'),
                             width: 52,
                             height: 52,
                             fit: BoxFit.cover,
@@ -720,7 +742,10 @@ class _ProductListPageState extends State<ProductListPage> {
                                 color: Colors.white,
                                 margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
                                 padding: const EdgeInsets.all(12),
-                                child: GestureDetector(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                GestureDetector(
                                   onTap: () {
                                     Navigator.pushNamed(
                                       context,
@@ -743,7 +768,7 @@ class _ProductListPageState extends State<ProductListPage> {
                                         ),
                                         clipBehavior: Clip.hardEdge,
                                         child: Image.network(
-                                          prod.image1,
+                                          mediaUrl(prod.image1),
                                           width: 70,
                                           height: 70,
                                           fit: BoxFit.cover,
@@ -798,6 +823,22 @@ class _ProductListPageState extends State<ProductListPage> {
                                       ),
                                     ],
                                   ),
+                                ),
+                                if (((_user?.role ?? '').toLowerCase() == 'customer' ||
+                                        (_user?.role ?? '').toLowerCase() == 'employee') &&
+                                    prod.units.isNotEmpty)
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton.icon(
+                                      onPressed: () => _showAddToCartDialog(prod),
+                                      icon: const Icon(Icons.add_shopping_cart, size: 18),
+                                      label: const Text('Add'),
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: const Color(0xFF9B1B1B),
+                                      ),
+                                    ),
+                                  ),
+                                  ],
                                 ),
                               );
                             },
@@ -868,7 +909,7 @@ class _ProductListPageState extends State<ProductListPage> {
                                         clipBehavior: Clip.hardEdge,
                                         child: prod['PROD_IMAGE_1'] != null && prod['PROD_IMAGE_1'].toString().isNotEmpty
                                             ? Image.network(
-                                                prod['PROD_IMAGE_1'],
+                                                mediaUrl(prod['PROD_IMAGE_1']),
                                                 width: 38,
                                                 height: 38,
                                                 fit: BoxFit.cover,
@@ -885,8 +926,11 @@ class _ProductListPageState extends State<ProductListPage> {
             ),
         ],
       ),
-      floatingActionButton: _user?.role.toLowerCase() == 'customer'
+      floatingActionButton: (_user?.role.toLowerCase() == 'customer' ||
+              _user?.role.toLowerCase() == 'employee') &&
+          _cartCount > 0
         ? Stack(
+            clipBehavior: Clip.none,
             children: [
               FloatingActionButton(
                 backgroundColor: const Color(0xFF9B1B1B),
@@ -898,31 +942,30 @@ class _ProductListPageState extends State<ProductListPage> {
                 },
                 child: const Icon(Icons.shopping_cart_outlined, color: Colors.white),
               ),
-              if (_cartCount > 0)
-                Positioned(
-                  right: 0,
-                  top: 0,
-                  child: Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      color: Colors.red,
-                      borderRadius: BorderRadius.circular(10),
+              Positioned(
+                right: 0,
+                top: 0,
+                child: Container(
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    color: Colors.red,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  constraints: const BoxConstraints(
+                    minWidth: 20,
+                    minHeight: 20,
+                  ),
+                  child: Text(
+                    _cartCount.toString(),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
                     ),
-                    constraints: const BoxConstraints(
-                      minWidth: 20,
-                      minHeight: 20,
-                    ),
-                    child: Text(
-                      _cartCount.toString(),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
+                    textAlign: TextAlign.center,
                   ),
                 ),
+              ),
             ],
           )
         : _user?.role.toLowerCase() == 'admin'

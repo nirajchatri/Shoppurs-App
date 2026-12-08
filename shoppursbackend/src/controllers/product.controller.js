@@ -1,18 +1,48 @@
 const { pool: db } = require('../config/database');
+const { publicMediaUrl } = require('../utils/helpers');
+
+const UNIT_JOIN = "LEFT JOIN product_unit pu ON p.PROD_ID = pu.PU_PROD_ID AND pu.PU_STATUS = 'A'";
+const BRAND_JOIN = 'LEFT JOIN brand b ON p.PROD_BRAND_ID = b.id';
+const BRAND_SELECT = 'b.brand_name as BRAND_NAME, b.image_url as BRAND_IMAGE';
+
+function withBrandUrls(product) {
+  return {
+    ...product,
+    BRAND_IMAGE: publicMediaUrl(product.BRAND_IMAGE, 'brands') || product.BRAND_IMAGE || null,
+  };
+}
+
+function formatUnits(units) {
+  if (!units) return [];
+  return units.split(',').map((unitStr) => {
+    const [unitId, unitName, unitValue, unitRate] = unitStr.split(':');
+    return {
+      id: unitId,
+      name: unitName,
+      value: unitValue,
+      rate: unitRate,
+      PU_ID: unitId,
+      PU_PROD_UNIT: unitName,
+      PU_PROD_UNIT_VALUE: unitValue,
+      PU_PROD_RATE: unitRate,
+    };
+  });
+}
 
 const getProductList = async (req, res) => {
   try {
     const [products] = await db.promise().query(`
-      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME 
+      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME, ${BRAND_SELECT}
       FROM product_master p
       LEFT JOIN category c ON p.PROD_CAT_ID = c.CATEGORY_ID
       LEFT JOIN sub_category sc ON p.PROD_SUB_CAT_ID = sc.SUB_CATEGORY_ID
+      ${BRAND_JOIN}
       WHERE p.DEL_STATUS IS NULL OR p.DEL_STATUS != 'Y'
     `);
 
     res.json({
       success: true,
-      data: products
+      data: products.map(withBrandUrls)
     });
   } catch (error) {
     console.error('Error fetching products:', error);
@@ -29,11 +59,12 @@ const getProductDetails = async (req, res) => {
     const { id } = req.params;
 
     const [products] = await db.promise().query(`
-      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME,
-      GROUP_CONCAT(pb.PRDB_BARCODE) as barcodes
+      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME, ${BRAND_SELECT},
+      GROUP_CONCAT(CASE WHEN pb.SOLD_STATUS = 'A' THEN pb.PRDB_BARCODE END) as barcodes
       FROM product_master p
       LEFT JOIN category c ON p.PROD_CAT_ID = c.CATEGORY_ID
       LEFT JOIN sub_category sc ON p.PROD_SUB_CAT_ID = sc.SUB_CATEGORY_ID
+      ${BRAND_JOIN}
       LEFT JOIN product_barcodes pb ON p.PROD_ID = pb.PRDB_PROD_ID
       WHERE p.PROD_ID = ? AND (p.DEL_STATUS IS NULL OR p.DEL_STATUS != 'Y')
       GROUP BY p.PROD_ID
@@ -52,10 +83,10 @@ const getProductDetails = async (req, res) => {
       [id]
     );
 
-    const product = {
+    const product = withBrandUrls({
       ...products[0],
       units: units
-    };
+    });
 
     res.json({
       success: true,
@@ -90,30 +121,21 @@ const getProductsUnderCategory = async (req, res) => {
 
     // Get products under this category
     const [products] = await db.promise().query(`
-      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME,
+      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME, ${BRAND_SELECT},
       GROUP_CONCAT(DISTINCT pu.PU_ID, ':', pu.PU_PROD_UNIT, ':', pu.PU_PROD_UNIT_VALUE, ':', pu.PU_PROD_RATE) as units
       FROM product_master p
       LEFT JOIN category c ON p.PROD_CAT_ID = c.CATEGORY_ID
       LEFT JOIN sub_category sc ON p.PROD_SUB_CAT_ID = sc.SUB_CATEGORY_ID
-      LEFT JOIN product_unit pu ON p.PROD_ID = pu.PU_PROD_ID
+      ${BRAND_JOIN}
+      ${UNIT_JOIN}
       WHERE p.PROD_CAT_ID = ? AND (p.DEL_STATUS IS NULL OR p.DEL_STATUS != 'Y')
       GROUP BY p.PROD_ID
     `, [categoryId]);
 
     // Format the units data
-    const formattedProducts = products.map(product => ({
+    const formattedProducts = products.map(product => withBrandUrls({
       ...product,
-      units: product.units
-        ? product.units.split(',').map(unitStr => {
-            const [unitId, unitName, unitValue, unitRate] = unitStr.split(':');
-            return { 
-              id: unitId, 
-              name: unitName, 
-              value: unitValue, 
-              rate: unitRate 
-            };
-          })
-        : []
+      units: formatUnits(product.units)
     }));
 
     res.json({
@@ -149,30 +171,21 @@ const getProductsUnderSubCategory = async (req, res) => {
 
     // Get products under this subcategory
     const [products] = await db.promise().query(`
-      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME,
+      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME, ${BRAND_SELECT},
       GROUP_CONCAT(DISTINCT pu.PU_ID, ':', pu.PU_PROD_UNIT, ':', pu.PU_PROD_UNIT_VALUE, ':', pu.PU_PROD_RATE) as units
       FROM product_master p
       LEFT JOIN category c ON p.PROD_CAT_ID = c.CATEGORY_ID
       LEFT JOIN sub_category sc ON p.PROD_SUB_CAT_ID = sc.SUB_CATEGORY_ID
-      LEFT JOIN product_unit pu ON p.PROD_ID = pu.PU_PROD_ID
+      ${BRAND_JOIN}
+      ${UNIT_JOIN}
       WHERE p.PROD_SUB_CAT_ID = ? AND (p.DEL_STATUS IS NULL OR p.DEL_STATUS != 'Y')
       GROUP BY p.PROD_ID
     `, [subCategoryId]);
 
     // Format the units data
-    const formattedProducts = products.map(product => ({
+    const formattedProducts = products.map(product => withBrandUrls({
       ...product,
-      units: product.units
-        ? product.units.split(',').map(unitStr => {
-            const [unitId, unitName, unitValue, unitRate] = unitStr.split(':');
-            return { 
-              id: unitId, 
-              name: unitName, 
-              value: unitValue, 
-              rate: unitRate 
-            };
-          })
-        : []
+      units: formatUnits(product.units)
     }));
 
     res.json({
@@ -231,7 +244,8 @@ const getProductUnits = async (req, res) => {
 
 const searchProducts = async (req, res) => {
   try {
-    const { query, subcategory } = req.query;
+    const { query, subcategory, subcategoryId } = req.query;
+    const selectedSubcategory = subcategoryId || subcategory;
 
     if (!query) {
       return res.status(400).json({
@@ -242,23 +256,29 @@ const searchProducts = async (req, res) => {
 
     // Build the base query
     let baseQuery = `
-      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME,
+      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME, ${BRAND_SELECT},
       GROUP_CONCAT(DISTINCT pu.PU_ID, ':', pu.PU_PROD_UNIT, ':', pu.PU_PROD_UNIT_VALUE, ':', pu.PU_PROD_RATE) as units
       FROM product_master p
       LEFT JOIN category c ON p.PROD_CAT_ID = c.CATEGORY_ID
       LEFT JOIN sub_category sc ON p.PROD_SUB_CAT_ID = sc.SUB_CATEGORY_ID
-      LEFT JOIN product_unit pu ON p.PROD_ID = pu.PU_PROD_ID
-      WHERE p.PROD_NAME LIKE ?
-      AND (p.DEL_STATUS = 'A' OR p.DEL_STATUS IS NULL)
+      ${BRAND_JOIN}
+      ${UNIT_JOIN}
+      WHERE (
+        p.PROD_NAME LIKE ?
+        OR p.PROD_CODE LIKE ?
+        OR REPLACE(p.PROD_NAME, ' ', '') LIKE ?
+      )
+      AND (p.DEL_STATUS IS NULL OR p.DEL_STATUS != 'Y')
     `;
 
+    const compactQuery = String(query).replace(/\s+/g, '');
     // Parameters for the query
-    let queryParams = [`%${query}%`];
+    let queryParams = [`%${query}%`, `%${query}%`, `%${compactQuery}%`];
 
     // Add subcategory filter if provided
-    if (subcategory) {
+    if (selectedSubcategory) {
       baseQuery += ` AND p.PROD_SUB_CAT_ID = ?`;
-      queryParams.push(subcategory);
+      queryParams.push(selectedSubcategory);
     }
 
     // Complete the query with GROUP BY and ORDER BY
@@ -280,19 +300,9 @@ const searchProducts = async (req, res) => {
     const [products] = await db.promise().query(baseQuery, queryParams);
 
     // Format the units data
-    const formattedProducts = products.map(product => ({
+    const formattedProducts = products.map(product => withBrandUrls({
       ...product,
-      units: product.units
-        ? product.units.split(',').map(unitStr => {
-            const [unitId, unitName, unitValue, unitRate] = unitStr.split(':');
-            return { 
-              id: unitId, 
-              name: unitName, 
-              value: unitValue, 
-              rate: unitRate 
-            };
-          })
-        : []
+      units: formatUnits(product.units)
     }));
 
     res.json({
@@ -301,7 +311,7 @@ const searchProducts = async (req, res) => {
       count: formattedProducts.length,
       filters: {
         query: query,
-        subcategory: subcategory || null
+        subcategory: selectedSubcategory || null
       }
     });
   } catch (error) {
@@ -373,11 +383,67 @@ const getProductIdByBarcode = async (req, res) => {
   }
 };
 
+const getProductsByBrand = async (req, res) => {
+  try {
+    const { brandId } = req.params;
+
+    const [brands] = await db.promise().query(
+      'SELECT id, brand_name, image_url FROM brand WHERE id = ?',
+      [brandId]
+    );
+
+    if (brands.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Brand not found'
+      });
+    }
+
+    const [products] = await db.promise().query(`
+      SELECT p.*, c.CATEGORY_NAME, sc.SUB_CATEGORY_NAME, ${BRAND_SELECT},
+      GROUP_CONCAT(DISTINCT pu.PU_ID, ':', pu.PU_PROD_UNIT, ':', pu.PU_PROD_UNIT_VALUE, ':', pu.PU_PROD_RATE) as units
+      FROM product_master p
+      LEFT JOIN category c ON p.PROD_CAT_ID = c.CATEGORY_ID
+      LEFT JOIN sub_category sc ON p.PROD_SUB_CAT_ID = sc.SUB_CATEGORY_ID
+      ${BRAND_JOIN}
+      ${UNIT_JOIN}
+      WHERE p.PROD_BRAND_ID = ? AND (p.DEL_STATUS IS NULL OR p.DEL_STATUS != 'Y')
+      GROUP BY p.PROD_ID
+      ORDER BY p.PROD_NAME ASC
+    `, [brandId]);
+
+    const brand = brands[0];
+    res.json({
+      success: true,
+      data: {
+        brand: {
+          id: brand.id,
+          brand_name: brand.brand_name,
+          image_url: publicMediaUrl(brand.image_url, 'brands') || brand.image_url,
+        },
+        products: products.map(product => withBrandUrls({
+          ...product,
+          units: formatUnits(product.units)
+        })),
+      },
+      count: products.length,
+    });
+  } catch (error) {
+    console.error('Error fetching products by brand:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching products by brand',
+      error: error.message
+    });
+  }
+};
+
 module.exports = {
   getProductList,
   getProductDetails,
   getProductsUnderCategory,
   getProductsUnderSubCategory,
+  getProductsByBrand,
   getProductUnits,
   searchProducts,
   getProductIdByBarcode

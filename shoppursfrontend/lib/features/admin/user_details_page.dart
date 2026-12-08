@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../services/user_management_service.dart';
 import '../../models/user_management_model.dart';
+import '../../utils/app_utils.dart';
 import '../../widgets/error_message_widget.dart';
+import 'edit_user_contact_page.dart';
 import 'package:intl/intl.dart';
 
 class UserDetailsPage extends StatefulWidget {
@@ -107,6 +109,7 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
       });
       
       // Show success message
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('User ${newStatus ? 'activated' : 'deactivated'} successfully'),
@@ -130,6 +133,7 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
         errorMessage = 'Error: Request timed out. Please check your connection and try again.';
       }
       
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(errorMessage),
@@ -205,6 +209,7 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
       });
       
       // Show success message with promotion details
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(response.message),
@@ -214,6 +219,7 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
       );
       
       // Show detailed promotion info dialog
+      if (!mounted) return;
       showDialog(
         context: context,
         builder: (context) => AlertDialog(
@@ -258,6 +264,7 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
         errorMessage = 'Error: User not found or inactive.';
       }
       
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(errorMessage),
@@ -276,12 +283,70 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
     return DateFormat('d MMM yyyy, HH:mm').format(date);
   }
 
-  String _formatCurrency(double amount) {
-    return '₹${amount.toStringAsFixed(2)}';
+  Future<void> _openEditContact() async {
+    if (_userDetails == null) return;
+
+    final updatedUser = await Navigator.push<UserManagementUser>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => EditUserContactPage(user: _userDetails!.user),
+      ),
+    );
+
+    if (updatedUser == null || !mounted) return;
+
+    setState(() {
+      _userDetails = UserDetailsResponse(
+        user: updatedUser,
+        employeeStats: _userDetails!.employeeStats,
+      );
+    });
   }
 
-  Color _getUserRoleColor(String userType) {
-    return userType == 'admin' ? const Color(0xFF9B1B1B) : const Color(0xFF2196F3);
+  Widget _buildProfileAvatar(UserManagementUser user) {
+    final photo = user.photo;
+    final hasPhoto = photo != null && photo.isNotEmpty;
+
+    return Container(
+      width: 100,
+      height: 100,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: Colors.white,
+          width: 3,
+        ),
+      ),
+      child: ClipOval(
+        child: hasPhoto
+            ? Image.network(
+                mediaUrl(photo, folder: 'users/profiles'),
+                fit: BoxFit.cover,
+                width: 100,
+                height: 100,
+                errorBuilder: (_, __, ___) => _buildAvatarInitial(user),
+              )
+            : _buildAvatarInitial(user),
+      ),
+    );
+  }
+
+  Widget _buildAvatarInitial(UserManagementUser user) {
+    return CircleAvatar(
+      radius: 48,
+      backgroundColor: user.userType == 'admin'
+          ? const Color(0xFF9B1B1B).withValues(alpha: 0.1)
+          : const Color(0xFF2196F3).withValues(alpha: 0.1),
+      child: Text(
+        user.username.isNotEmpty ? user.username[0].toUpperCase() : 'U',
+        style: const TextStyle(
+          fontSize: 36,
+          fontWeight: FontWeight.bold,
+          color: Colors.white,
+        ),
+      ),
+    );
   }
 
   Widget _buildUserHeader() {
@@ -310,36 +375,7 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Profile Image
-                Container(
-                  width: 100,
-                  height: 100,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: Colors.white,
-                      width: 3,
-                    ),
-                  ),
-                  child: CircleAvatar(
-                    radius: 48,
-                    backgroundColor: user.userType == 'admin' 
-                        ? const Color(0xFF9B1B1B).withOpacity(0.1)
-                        : const Color(0xFF2196F3).withOpacity(0.1),
-                    child: Text(
-                      user.username.isNotEmpty 
-                          ? user.username[0].toUpperCase()
-                          : 'U',
-                      style: TextStyle(
-                        fontSize: 36,
-                        fontWeight: FontWeight.bold,
-                        color: user.userType == 'admin' 
-                            ? Colors.white
-                            : Colors.white,
-                      ),
-                    ),
-                  ),
-                ),
+                _buildProfileAvatar(user),
                 const SizedBox(width: 20),
                 // User Info
                 Expanded(
@@ -371,7 +407,7 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
                               vertical: 6,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.2),
+                              color: Colors.white.withValues(alpha: 0.2),
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Text(
@@ -390,8 +426,8 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
                             ),
                             decoration: BoxDecoration(
                               color: isActive 
-                                  ? Colors.green.withOpacity(0.2)
-                                  : Colors.red.withOpacity(0.2),
+                                  ? Colors.green.withValues(alpha: 0.2)
+                                  : Colors.red.withValues(alpha: 0.2),
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Row(
@@ -503,7 +539,11 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
     );
   }
 
-  Widget _buildDetailsCard(String title, List<Widget> children) {
+  Widget _buildDetailsCard(
+    String title,
+    List<Widget> children, {
+    Widget? trailing,
+  }) {
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -512,13 +552,20 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF9B1B1B),
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF9B1B1B),
+                    ),
+                  ),
+                ),
+                if (trailing != null) trailing,
+              ],
             ),
             const SizedBox(height: 16),
             ...children,
@@ -601,6 +648,14 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
                             _buildInfoRow('Province', _userDetails!.user.province),
                             _buildInfoRow('ZIP Code', _userDetails!.user.zip),
                           ],
+                          trailing: TextButton.icon(
+                            onPressed: _openEditContact,
+                            icon: const Icon(Icons.edit, size: 18),
+                            label: const Text('Edit'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xFF9B1B1B),
+                            ),
+                          ),
                         ),
                         _buildDetailsCard(
                           'Account Information',
@@ -608,8 +663,7 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
                             _buildInfoRow('User ID', '#${_userDetails!.user.userId}'),
                             _buildInfoRow('User Type', _userDetails!.user.displayRole),
                             _buildInfoRow('Created Date', _formatDate(_userDetails!.user.createdDate)),
-                            if (_userDetails!.user.updatedDate != null)
-                              _buildInfoRow('Last Updated', _formatDate(_userDetails!.user.updatedDate!)),
+                            _buildInfoRow('Last Updated', _formatDate(_userDetails!.user.updatedDate)),
                             _buildInfoRow('Status', _userDetails!.user.isActiveUser ? 'Active' : 'Inactive'),
                           ],
                         ),

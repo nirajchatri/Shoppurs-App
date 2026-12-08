@@ -1,6 +1,7 @@
 const { pool: db } = require('../config/database');
 const path = require('path');
 const fs = require('fs');
+const { publicMediaUrl } = require('../utils/helpers');
 
 // Update User Profile (Name and Photo)
 const updateProfile = async (req, res) => {
@@ -88,7 +89,7 @@ const updateProfile = async (req, res) => {
     // Add metadata fields
     updateFields.push('UPDATED_DATE = NOW()');
     updateFields.push('UPDATED_BY = ?');
-    updateValues.push(req.user.email || req.user.username || 'user'); // Use email as fallback for UPDATED_BY
+    updateValues.push(String(req.user.email || req.user.username || req.user.USERNAME || 'user').slice(0, 20));
 
     // Update user profile
     await db.promise().query(
@@ -186,7 +187,9 @@ const getProfile = async (req, res) => {
     // Add full photo URL if photo exists
     const profileData = {
       ...user,
-      photo_url: user.PHOTO ? `${req.protocol}://${req.get('host')}/${user.PHOTO}` : null
+      photo_url: user.PHOTO
+        ? publicMediaUrl(user.PHOTO, 'users/profiles')
+        : null
     };
 
     res.json({
@@ -207,7 +210,39 @@ const getProfile = async (req, res) => {
   }
 };
 
+const updateFcmToken = async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const fcmToken = req.body.fcm_token || req.body.fcmToken;
+
+    if (!fcmToken) {
+      return res.status(400).json({
+        success: false,
+        message: 'fcm_token is required'
+      });
+    }
+
+    await db.promise().query(
+      'UPDATE user_info SET FCM_TOKEN = ?, UPDATED_DATE = NOW() WHERE USER_ID = ?',
+      [fcmToken, userId]
+    );
+
+    res.json({
+      success: true,
+      message: 'FCM token updated successfully'
+    });
+  } catch (error) {
+    console.error('Update FCM token error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating FCM token',
+      error: error.message
+    });
+  }
+};
+
 module.exports = {
   updateProfile,
-  getProfile
+  getProfile,
+  updateFcmToken
 }; 

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
@@ -32,7 +33,7 @@ class UserProfileService {
         throw Exception(data['message'] ?? 'Failed to fetch profile');
       }
     } catch (e) {
-      print('Error fetching user profile: $e');
+      debugPrint('Error fetching user profile: $e');
       rethrow;
     }
   }
@@ -105,29 +106,29 @@ class UserProfileService {
         );
       }
 
-      print('=== PROFILE UPDATE REQUEST ===');
-      print('URL: ${request.url}');
-      print('Method: ${request.method}');
-      print('Headers: ${request.headers}');
-      print('Fields: ${request.fields}');
+      debugPrint('=== PROFILE UPDATE REQUEST ===');
+      debugPrint('URL: ${request.url}');
+      debugPrint('Method: ${request.method}');
+      debugPrint('Headers: ${request.headers}');
+      debugPrint('Fields: ${request.fields}');
       if (request.files.isNotEmpty) {
         for (var file in request.files) {
-          print('File field: ${file.field}');
-          print('File filename: ${file.filename}');
-          print('File contentType: ${file.contentType}');
-          print('File length: ${file.length}');
+          debugPrint('File field: ${file.field}');
+          debugPrint('File filename: ${file.filename}');
+          debugPrint('File contentType: ${file.contentType}');
+          debugPrint('File length: ${file.length}');
         }
       }
-      print('===============================');
+      debugPrint('===============================');
 
       final streamedResponse = await request.send();
       final response = await http.Response.fromStream(streamedResponse);
       
-      print('=== PROFILE UPDATE RESPONSE ===');
-      print('Status: ${response.statusCode}');
-      print('Headers: ${response.headers}');
-      print('Body: ${response.body}');
-      print('===============================');
+      debugPrint('=== PROFILE UPDATE RESPONSE ===');
+      debugPrint('Status: ${response.statusCode}');
+      debugPrint('Headers: ${response.headers}');
+      debugPrint('Body: ${response.body}');
+      debugPrint('===============================');
 
       final data = jsonDecode(response.body);
 
@@ -136,11 +137,11 @@ class UserProfileService {
       } else {
         // Include more detailed error information
         final errorMessage = data['message'] ?? 'Failed to update profile';
-        print('Update profile error: $errorMessage');
+        debugPrint('Update profile error: $errorMessage');
         throw Exception(errorMessage);
       }
     } catch (e) {
-      print('Error updating user profile: $e');
+      debugPrint('Error updating user profile: $e');
       rethrow;
     }
   }

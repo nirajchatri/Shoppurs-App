@@ -23,9 +23,9 @@ class _StartupPageState extends State<StartupPage> {
     try {
       await NotificationService.initialize();
       final fcmToken = NotificationService.fcmToken;
-      print('🔥 FCM Token in StartupPage: $fcmToken');
+      debugPrint('🔥 FCM Token in StartupPage: $fcmToken');
     } catch (e) {
-      print('🔥 Error initializing notifications: $e');
+      debugPrint('🔥 Error initializing notifications: $e');
     }
     
     final token = await _authService.getToken();
@@ -33,12 +33,15 @@ class _StartupPageState extends State<StartupPage> {
     
     if (token != null && token.isNotEmpty) {
       // User has a valid token, go to home
+      if (!mounted) return;
       Navigator.pushReplacementNamed(context, '/home');
     } else if (isOnboardingCompleted) {
       // User has completed onboarding but no token, go to login
+      if (!mounted) return;
       Navigator.pushReplacementNamed(context, '/login');
     } else {
       // First time user, show onboarding
+      if (!mounted) return;
       Navigator.pushReplacementNamed(context, '/onboarding');
     }
   }

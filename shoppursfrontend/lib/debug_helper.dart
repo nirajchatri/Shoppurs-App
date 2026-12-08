@@ -1,13 +1,14 @@
+import 'package:flutter/foundation.dart';
 import 'services/auth_service.dart';
 import 'config/api_config.dart';
 
 class DebugHelper {
   static void logAllServiceUrls() {
-    print('=== SERVICE URL VERIFICATION ===');
-    print('API Config Base URL: ${ApiConfig.baseUrl}');
-    print('Environment: ${ApiConfig.environmentName}');
-    print('All services now use centralized ApiConfig');
-    print('================================');
+    debugPrint('=== SERVICE URL VERIFICATION ===');
+    debugPrint('API Config Base URL: ${ApiConfig.baseUrl}');
+    debugPrint('Environment: ${ApiConfig.environmentName}');
+    debugPrint('All services now use centralized ApiConfig');
+    debugPrint('================================');
     
     // Print API configuration
     ApiConfig.printApiInfo();
@@ -16,6 +17,6 @@ class DebugHelper {
   static void clearAllAppData() async {
     final authService = AuthService();
     await authService.clearAllCache();
-    print('All app data cleared!');
+    debugPrint('All app data cleared!');
   }
 } 

@@ -110,8 +110,12 @@ class _ProfilePageState extends State<ProfilePage> {
                         ),
                         IconButton(
                           icon: const Icon(Icons.edit_outlined, color: Color(0xFF9B1B1B)),
-                          onPressed: () {
-                            // TODO: Navigate to edit profile
+                          onPressed: () async {
+                            final result = await Navigator.pushNamed(context, '/edit-profile');
+                            if (!mounted) return;
+                            if (result == true) {
+                              _loadUserData();
+                            }
                           },
                         ),
                       ],
@@ -139,7 +143,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     icon: Icons.favorite_border,
                     title: 'My Wishlist',
                     onTap: () {
-                      // TODO: Navigate to wishlist
+                      Navigator.pushNamed(context, '/wishlist');
                     },
                   ),
                   _buildMenuItem(
@@ -147,7 +151,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     icon: Icons.notifications_none,
                     title: 'Notifications',
                     onTap: () {
-                      // TODO: Navigate to notifications
+                      Navigator.pushNamed(context, '/notifications');
                     },
                   ),
                   _buildMenuItem(
@@ -155,7 +159,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     icon: Icons.help_outline,
                     title: 'Help & Support',
                     onTap: () {
-                      // TODO: Navigate to help & support
+                      Navigator.pushNamed(context, '/help');
                     },
                   ),
                   _buildMenuItem(

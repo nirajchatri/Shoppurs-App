@@ -10,13 +10,14 @@ import 'package:mobile_scanner/mobile_scanner.dart' hide Address;
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../../config/api_config.dart';
-import '../../services/retailer_service.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../../widgets/common_bottom_navbar.dart';
+import '../../utils/app_utils.dart';
 
 class OrdersPage extends StatefulWidget {
-  const OrdersPage({Key? key}) : super(key: key);
+  final bool showAllOrders;
+
+  const OrdersPage({Key? key, this.showAllOrders = false}) : super(key: key);
 
   @override
   State<OrdersPage> createState() => _OrdersPageState();
@@ -26,7 +27,6 @@ class _OrdersPageState extends State<OrdersPage> {
   final OrderService _orderService = OrderService();
   final AddressService _addressService = AddressService();
   final AuthService _authService = AuthService();
-  final RetailerService _retailerService = RetailerService();
   final TextEditingController _searchController = TextEditingController();
   Timer? _debounce;
   List<Map<String, dynamic>> _searchResults = [];
@@ -38,10 +38,29 @@ class _OrdersPageState extends State<OrdersPage> {
   String _error = '';
   String? _addressError;
   List<Map<String, dynamic>> _orders = [];
+  List<Map<String, dynamic>> _sourceOrders = [];
+  String _statusFilter = 'all';
   Map<String, dynamic>? _retailerInfo;
   Address? _defaultAddress;
   User? _user;
   bool _isInitialized = false;
+
+  static const List<Map<String, String>> _allStatusOptions = [
+    {'value': 'all', 'label': 'All'},
+    {'value': 'pending', 'label': 'Pending'},
+    {'value': 'confirmed', 'label': 'Confirmed'},
+    {'value': 'cancelled', 'label': 'Cancelled'},
+    {'value': 'delivered', 'label': 'Delivered'},
+  ];
+
+  static const List<Map<String, String>> _activeStatusOptions = [
+    {'value': 'all', 'label': 'All'},
+    {'value': 'pending', 'label': 'Pending'},
+    {'value': 'confirmed', 'label': 'Confirmed'},
+  ];
+
+  List<Map<String, String>> get _statusOptions =>
+      widget.showAllOrders ? _allStatusOptions : _activeStatusOptions;
 
   @override
   void initState() {
@@ -108,7 +127,7 @@ class _OrdersPageState extends State<OrdersPage> {
     });
   }
 
-  Future<void> _searchOrders(String query) async {
+  Future<void> _searchOrders(String query, {bool applyStatusFilter = true}) async {
     setState(() {
       _isSearching = true;
       _searchError = '';
@@ -121,7 +140,7 @@ class _OrdersPageState extends State<OrdersPage> {
           ? await _orderService.employeeSearchOrders(query)
           : await _orderService.searchOrders(query);
       setState(() {
-        _searchResults = results;
+        _searchResults = applyStatusFilter ? _filterOrdersByStatus(results) : results;
         _isSearching = false;
         _showSearchDropdown = true;
       });
@@ -150,7 +169,8 @@ class _OrdersPageState extends State<OrdersPage> {
     setState(() {
       _showSearchDropdown = false;
       if (_searchResults.isNotEmpty) {
-        _orders = _searchResults; // Show all search results
+        _sourceOrders = List<Map<String, dynamic>>.from(_searchResults);
+        _orders = _filterOrdersByStatus(_sourceOrders);
       }
     });
   }
@@ -171,7 +191,7 @@ class _OrdersPageState extends State<OrdersPage> {
       if (_user?.role.toLowerCase() == 'admin') {
         // Admin: fetch all orders with pending status
         apiResponse = await http.get(
-          Uri.parse('${ApiConfig.baseUrl}/api/admin/fetch-all-orders?status=pending'),
+          Uri.parse('${ApiConfig.baseUrl}/api/admin/fetch-all-orders?limit=50'),
           headers: {
             'Authorization': 'Bearer $token',
             'Content-Type': 'application/json',
@@ -180,7 +200,7 @@ class _OrdersPageState extends State<OrdersPage> {
       } else if (_user?.role.toLowerCase() == 'employee') {
         // Employee: fetch orders with confirmed status and limit of 5
         apiResponse = await http.get(
-          Uri.parse('${ApiConfig.baseUrl}/api/employee/orders?status=confirmed&limit=5'),
+          Uri.parse('${ApiConfig.baseUrl}/api/employee/orders?limit=50'),
           headers: {
             'Authorization': 'Bearer $token',
             'Content-Type': 'application/json',
@@ -205,18 +225,15 @@ class _OrdersPageState extends State<OrdersPage> {
 
       setState(() {
         if (_user?.role.toLowerCase() == 'employee') {
-          // Employee response structure - keep as is
-          _orders = (response['data']['orders'] as List).cast<Map<String, dynamic>>();
+          _sourceOrders = (response['data']['orders'] as List).cast<Map<String, dynamic>>();
         } else if (_user?.role.toLowerCase() == 'admin') {
-          // Admin response structure
-          _orders = (response['data']['orders'] as List).cast<Map<String, dynamic>>();
-          // Admin API doesn't have retailer_info, so set to null
+          _sourceOrders = (response['data']['orders'] as List).cast<Map<String, dynamic>>();
           _retailerInfo = null;
         } else {
-          // Customer response structure
-          _orders = (response['data']['orders'] as List).cast<Map<String, dynamic>>();
+          _sourceOrders = (response['data']['orders'] as List).cast<Map<String, dynamic>>();
           _retailerInfo = response['data']['retailer_info'] as Map<String, dynamic>?;
         }
+        _orders = _filterOrdersByStatus(_sourceOrders);
         _isLoading = false;
       });
     } catch (e) {
@@ -246,22 +263,57 @@ class _OrdersPageState extends State<OrdersPage> {
     }
   }
 
-  String _formatDate(String dateStr) {
-    final date = DateTime.parse(dateStr);
-    final formatter = DateFormat('HH:mm hrs, d MMM yyyy');
-    return formatter.format(date);
+  String _formatDate(dynamic dateStr) {
+    if (dateStr == null || dateStr.toString().isEmpty) return '';
+    try {
+      final date = parseDateTime(dateStr);
+      final formatter = DateFormat('hh:mm a, d MMM yyyy');
+      return formatter.format(date);
+    } catch (_) {
+      return dateStr.toString();
+    }
   }
 
   Color _getStatusColor(String status) {
     switch (status.toLowerCase()) {
       case 'pending':
         return Colors.orange;
+      case 'confirmed':
+        return Colors.blue;
       case 'delivered':
         return Colors.green;
       case 'cancelled':
         return Colors.red;
       default:
         return Colors.grey;
+    }
+  }
+
+  List<Map<String, dynamic>> _filterOrdersByStatus(List<Map<String, dynamic>> orders) {
+    Iterable<Map<String, dynamic>> filtered = orders;
+    if (!widget.showAllOrders) {
+      filtered = filtered.where((order) {
+        final status = (order['ORDER_STATUS'] ?? '').toString().toLowerCase();
+        return status == 'pending' || status == 'confirmed';
+      });
+    }
+    if (_statusFilter != 'all') {
+      filtered = filtered.where((order) {
+        return (order['ORDER_STATUS'] ?? '').toString().toLowerCase() == _statusFilter;
+      });
+    }
+    return filtered.toList();
+  }
+
+  void _onStatusFilterChanged(String? value) {
+    if (value == null) return;
+    setState(() {
+      _statusFilter = value;
+      _orders = _filterOrdersByStatus(_sourceOrders);
+    });
+    final query = _searchController.text.trim();
+    if (query.isNotEmpty) {
+      _searchOrders(query);
     }
   }
 
@@ -273,12 +325,62 @@ class _OrdersPageState extends State<OrdersPage> {
     }
   }
 
+  String? _orderRetailerPhoto(Map<String, dynamic> order) {
+    final candidates = [
+      order['RET_PHOTO'],
+      order['retailer_photo'],
+      if (order['RETAILER_INFO'] is Map) (order['RETAILER_INFO'] as Map)['RET_PHOTO'],
+      _retailerInfo?['RET_PHOTO'],
+    ];
+    for (final candidate in candidates) {
+      final photo = candidate?.toString().trim() ?? '';
+      if (photo.isNotEmpty && photo != 'default-photo.jpg') {
+        return photo;
+      }
+    }
+    return null;
+  }
+
+  Widget _buildOrderListAvatar(Map<String, dynamic> order, {double size = 48}) {
+    final photo = _orderRetailerPhoto(order);
+    if (photo != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.network(
+          mediaUrl(photo, folder: 'retailers/profiles'),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _buildBagFallback(size),
+        ),
+      );
+    }
+    return _buildBagFallback(size);
+  }
+
+  Widget _buildBagFallback(double size) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Icon(
+        Icons.shopping_bag_outlined,
+        color: const Color(0xFF9B1B1B),
+        size: size * 0.5,
+      ),
+    );
+  }
+
   Future<void> _openQRCodeScanner() async {
     // Check camera permission
     final status = await Permission.camera.status;
     if (!status.isGranted) {
       final result = await Permission.camera.request();
       if (!result.isGranted) {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Camera permission is required for QR code scanning'),
@@ -290,85 +392,29 @@ class _OrdersPageState extends State<OrdersPage> {
     }
 
     // Navigate to QR scanner
+    if (!mounted) return;
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => QRCodeScannerPage(
-          onQRCodeScanned: _getRetailerByPhone,
-          title: 'Scan Retailer QR Code',
+          onQRCodeScanned: _onOrderQrScanned,
+          title: 'Scan Order QR Code',
         ),
       ),
     );
   }
 
-  Future<void> _getRetailerByPhone(String qrCode) async {
-    try {
-      print('Scanning QR code: $qrCode');
-      final token = await _authService.getToken();
-      if (token == null) throw Exception('No authentication token found');
-      
-      print('Making API call to: ${ApiConfig.baseUrl}/api/employee/get-retailer-by-phone/$qrCode');
-      
-      // Get retailer by phone number from QR code
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/employee/get-retailer-by-phone/$qrCode'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      );
-
-      print('API Response Status: ${response.statusCode}');
-      print('API Response Body: ${response.body}');
-
-      final data = jsonDecode(response.body);
-      
-      if (data['success'] == true) {
-        final retailerData = data['data'];
-        final phoneNumber = retailerData['RET_MOBILE_NO'].toString();
-        
-        print('Retailer found, setting for ordering: ${retailerData['RET_NAME']} - $phoneNumber');
-        
-        // Set retailer for ordering using the direct method
-        final shopName = retailerData['RET_SHOP_NAME']?.toString() ?? retailerData['RET_NAME']?.toString() ?? '';
-        await _setSelectedRetailerPhone(phoneNumber);
-        await _setSelectedRetailerShopName(shopName);
-        
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Retailer selected: ${retailerData['RET_NAME']}'),
-              backgroundColor: Colors.green,
-              duration: const Duration(seconds: 2),
-            ),
-          );
-          
-          // Navigate to cart page after selecting retailer
-          Navigator.pushReplacementNamed(context, '/cart');
-        }
-      } else {
-        print('Retailer not found: ${data['message']}');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(data['message'] ?? 'Retailer not found'),
-              backgroundColor: Colors.red,
-              duration: const Duration(seconds: 2),
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      print('Error in _getRetailerByPhone: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: ${e.toString()}'),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
+  Future<void> _onOrderQrScanned(String qrCode) async {
+    final query = qrCode.trim();
+    if (query.isEmpty) return;
+    _searchController.value = TextEditingValue(
+      text: query,
+      selection: TextSelection.collapsed(offset: query.length),
+    );
+    await _searchOrders(query, applyStatusFilter: false);
+    if (!mounted) return;
+    if (_searchResults.length == 1) {
+      _onSearchResultTap(_searchResults.first);
     }
   }
 
@@ -379,10 +425,10 @@ class _OrdersPageState extends State<OrdersPage> {
       appBar: AppBar(
         backgroundColor: const Color(0xFFF8F6F9),
         elevation: 0,
-        title: _user?.role?.toLowerCase() == 'admin' || _user?.role?.toLowerCase() == 'employee'
-          ? const Text(
-              'Orders',
-              style: TextStyle(
+        title: _user?.role.toLowerCase() == 'admin' || _user?.role.toLowerCase() == 'employee'
+          ? Text(
+              widget.showAllOrders ? 'All Orders' : 'Orders',
+              style: const TextStyle(
                 color: Colors.black,
                 fontWeight: FontWeight.bold,
                 fontSize: 18,
@@ -439,7 +485,7 @@ class _OrdersPageState extends State<OrdersPage> {
             ),
           ],
         ),
-        toolbarHeight: _user?.role?.toLowerCase() == 'admin' || _user?.role?.toLowerCase() == 'employee' ? 56 : 60,
+        toolbarHeight: _user?.role.toLowerCase() == 'admin' || _user?.role.toLowerCase() == 'employee' ? 56 : 60,
       ),
       body: Stack(
         children: [
@@ -456,12 +502,6 @@ class _OrdersPageState extends State<OrdersPage> {
                         decoration: InputDecoration(
                           hintText: 'Search your orders',
                           prefixIcon: const Icon(Icons.search),
-                          suffixIcon: _user?.role.toLowerCase() == 'employee'
-                              ? IconButton(
-                                  icon: const Icon(Icons.camera_alt_outlined),
-                                  onPressed: _openQRCodeScanner,
-                                )
-                              : null,
                           filled: true,
                           fillColor: Colors.white,
                           contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
@@ -472,17 +512,65 @@ class _OrdersPageState extends State<OrdersPage> {
                         ),
                       ),
                     ),
+                    const SizedBox(width: 8),
+                    Material(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      child: InkWell(
+                        onTap: _openQRCodeScanner,
+                        borderRadius: BorderRadius.circular(12),
+                        child: const SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: Icon(Icons.camera_alt_outlined, color: Color(0xFF9B1B1B)),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 16.0, vertical: 8),
-                child: Text(
-                  'Review Orders',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                  ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Review Orders',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      width: 132,
+                      height: 40,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: _statusFilter,
+                          isExpanded: true,
+                          icon: const Icon(Icons.keyboard_arrow_down),
+                          items: _statusOptions
+                              .map(
+                                (option) => DropdownMenuItem<String>(
+                                  value: option['value'],
+                                  child: Text(
+                                    option['label']!,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: _onStatusFilterChanged,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               Expanded(
@@ -507,10 +595,14 @@ class _OrdersPageState extends State<OrdersPage> {
                             ),
                           )
                         : _orders.isEmpty
-                            ? const Center(
+                            ? Center(
                                 child: Text(
-                                  'No orders found',
-                                  style: TextStyle(
+                                  _statusFilter == 'all'
+                                      ? (widget.showAllOrders
+                                          ? 'No orders found'
+                                          : 'No pending or confirmed orders found')
+                                      : 'No ${_statusOptions.firstWhere((option) => option['value'] == _statusFilter)['label']} orders found',
+                                  style: const TextStyle(
                                     fontSize: 16,
                                     color: Colors.grey,
                                   ),
@@ -548,46 +640,14 @@ class _OrdersPageState extends State<OrdersPage> {
                                         child: Row(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            _retailerInfo != null && _retailerInfo!['RET_PHOTO'] != null
-                                                ? ClipRRect(
-                                                    borderRadius: BorderRadius.circular(8),
-                                                    child: Image.network(
-                                                      _retailerInfo!['RET_PHOTO'],
-                                                      width: 40,
-                                                      height: 40,
-                                                      fit: BoxFit.cover,
-                                                      errorBuilder: (context, error, stackTrace) =>
-                                                          Container(
-                                                            width: 40,
-                                                            height: 40,
-                                                            decoration: BoxDecoration(
-                                                              color: Colors.grey.shade200,
-                                                              borderRadius: BorderRadius.circular(20),
-                                                            ),
-                                                            child: const Icon(Icons.store, size: 20, color: Colors.grey),
-                                                          ),
-                                                    ),
-                                                  )
-                                                : Container(
-                                              width: 60,
-                                              height: 60,
-                                              decoration: BoxDecoration(
-                                                color: const Color(0xFF9B1B1B).withOpacity(0.1),
-                                                borderRadius: BorderRadius.circular(8),
-                                              ),
-                                              child: const Icon(
-                                                Icons.shopping_bag_outlined,
-                                                color: Color(0xFF9B1B1B),
-                                                size: 30,
-                                              ),
-                                            ),
+                                            _buildOrderListAvatar(order),
                                             const SizedBox(width: 12),
                                             Expanded(
                                               child: Column(
                                                 crossAxisAlignment: CrossAxisAlignment.start,
                                                 children: [
                                                   Text(
-                                                    'Order No - ${order['ORDER_NUMBER']}',
+                                                    'Order No - ${formatOrderNumber(order['ORDER_NUMBER'])}',
                                                     style: const TextStyle(
                                                       fontWeight: FontWeight.bold,
                                                       fontSize: 15,
@@ -603,7 +663,7 @@ class _OrdersPageState extends State<OrdersPage> {
                                                   ),
                                                   const SizedBox(height: 6),
                                                   Text(
-                                                    '₹${double.parse(order['ORDER_TOTAL'].toString()).toStringAsFixed(2)}',
+                                                    '₹${parseDouble(order['ORDER_TOTAL']).toStringAsFixed(2)}',
                                                     style: const TextStyle(
                                                       color: Color(0xFFFE6A00),
                                                       fontWeight: FontWeight.bold,
@@ -614,7 +674,7 @@ class _OrdersPageState extends State<OrdersPage> {
                                                   Text(
                                                     order['ORDER_STATUS'].toString().toUpperCase(),
                                                     style: TextStyle(
-                                                      color: _getStatusColor(order['ORDER_STATUS']),
+                                                      color: _getStatusColor((order['ORDER_STATUS'] ?? '').toString()),
                                                       fontWeight: FontWeight.bold,
                                                       fontSize: 14,
                                                     ),
@@ -686,7 +746,7 @@ class _OrdersPageState extends State<OrdersPage> {
                                     final order = _searchResults[index];
                                     return ListTile(
                                       title: Text(
-                                        'Order ${order['ORDER_NUMBER']}',
+                                        'Order ${formatOrderNumber(order['ORDER_NUMBER'])}',
                                         style: const TextStyle(fontWeight: FontWeight.bold),
                                       ),
                                       subtitle: Text(
@@ -694,7 +754,7 @@ class _OrdersPageState extends State<OrdersPage> {
                                         style: const TextStyle(color: Colors.grey),
                                       ),
                                       trailing: Text(
-                                        '₹${order['ORDER_TOTAL']}',
+                                        '₹${formatMoney(order['ORDER_TOTAL'])}',
                                         style: const TextStyle(
                                           color: Color(0xFFFE6A00),
                                           fontWeight: FontWeight.bold,
@@ -722,28 +782,6 @@ class _OrdersPageState extends State<OrdersPage> {
           : null,
     );
   }
-
-  Future<void> _setSelectedRetailerPhone(String phoneNumber) async {
-    try {
-      // Use SharedPreferences to store the selected retailer phone
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('selected_retailer_phone', phoneNumber);
-    } catch (e) {
-      print('Error setting retailer phone: $e');
-      rethrow;
-    }
-  }
-
-  Future<void> _setSelectedRetailerShopName(String shopName) async {
-    try {
-      // Use SharedPreferences to store the selected retailer shop name
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('selected_retailer_shop_name', shopName);
-    } catch (e) {
-      print('Error setting retailer shop name: $e');
-      rethrow;
-    }
-  }
 }
 
 class QRCodeScannerPage extends StatefulWidget {
@@ -757,11 +795,14 @@ class QRCodeScannerPage extends StatefulWidget {
   }) : super(key: key);
 
   @override
-  _QRCodeScannerPageState createState() => _QRCodeScannerPageState();
+  State<QRCodeScannerPage> createState() => _QRCodeScannerPageState();
 }
 
 class _QRCodeScannerPageState extends State<QRCodeScannerPage> {
-  MobileScannerController cameraController = MobileScannerController();
+  final MobileScannerController cameraController = MobileScannerController(
+    detectionSpeed: DetectionSpeed.unrestricted,
+    facing: CameraFacing.back,
+  );
   bool isProcessing = false;
 
   @override
@@ -815,6 +856,7 @@ class _QRCodeScannerPageState extends State<QRCodeScannerPage> {
         children: [
           MobileScanner(
             controller: cameraController,
+            fit: BoxFit.cover,
             onDetect: (capture) async {
               if (!isProcessing) {
                 final List<Barcode> barcodes = capture.barcodes;
@@ -826,7 +868,7 @@ class _QRCodeScannerPageState extends State<QRCodeScannerPage> {
                     });
                     
                     try {
-                      print('QR Code detected: ${barcode.rawValue!}');
+                      debugPrint('QR Code detected: ${barcode.rawValue!}');
                       
                       // Close the scanner first
                       Navigator.pop(context);
@@ -834,7 +876,7 @@ class _QRCodeScannerPageState extends State<QRCodeScannerPage> {
                       // Then call the callback function
                       await widget.onQRCodeScanned(barcode.rawValue!);
                     } catch (e) {
-                      print('Error processing QR code: $e');
+                      debugPrint('Error processing QR code: $e');
                       // Reset processing state on error
                       if (mounted) {
                         setState(() {
@@ -847,23 +889,12 @@ class _QRCodeScannerPageState extends State<QRCodeScannerPage> {
               }
             },
           ),
-                     // Overlay with scanning area
-           Container(
-             child: Center(
-               child: Container(
-                 width: 250,
-                 height: 250,
-                 decoration: BoxDecoration(
-                   border: Border.all(
-                     color: const Color(0xFF9B1B1B),
-                     width: 3,
-                   ),
-                   borderRadius: BorderRadius.circular(10),
-                 ),
-               ),
-             ),
-           ),
-          // Instructions
+          // Full-frame guides — scan anywhere in the camera view
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(painter: _FullFrameCornerPainter()),
+            ),
+          ),
           Positioned(
             bottom: 100,
             left: 0,
@@ -871,13 +902,16 @@ class _QRCodeScannerPageState extends State<QRCodeScannerPage> {
             child: Container(
               padding: const EdgeInsets.all(16),
               child: Text(
-                isProcessing 
-                    ? 'Processing...' 
-                    : 'Place the QR code inside the frame to scan',
+                isProcessing
+                    ? 'Processing...'
+                    : 'Point the camera at a QR code to scan',
                 style: TextStyle(
                   color: isProcessing ? Colors.yellow : Colors.white,
                   fontSize: 16,
                   fontWeight: FontWeight.w500,
+                  shadows: const [
+                    Shadow(color: Colors.black54, blurRadius: 6),
+                  ],
                 ),
                 textAlign: TextAlign.center,
               ),
@@ -887,6 +921,36 @@ class _QRCodeScannerPageState extends State<QRCodeScannerPage> {
       ),
     );
   }
+}
+
+class _FullFrameCornerPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFF9B1B1B)
+      ..strokeWidth = 4
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    const inset = 24.0;
+    const len = 36.0;
+    const left = inset;
+    const top = inset + 40;
+    final right = size.width - inset;
+    final bottom = size.height - inset - 80;
+
+    canvas.drawLine(const Offset(left, top), const Offset(left + len, top), paint);
+    canvas.drawLine(const Offset(left, top), const Offset(left, top + len), paint);
+    canvas.drawLine(Offset(right, top), Offset(right - len, top), paint);
+    canvas.drawLine(Offset(right, top), Offset(right, top + len), paint);
+    canvas.drawLine(Offset(left, bottom), Offset(left + len, bottom), paint);
+    canvas.drawLine(Offset(left, bottom), Offset(left, bottom - len), paint);
+    canvas.drawLine(Offset(right, bottom), Offset(right - len, bottom), paint);
+    canvas.drawLine(Offset(right, bottom), Offset(right, bottom - len), paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
  

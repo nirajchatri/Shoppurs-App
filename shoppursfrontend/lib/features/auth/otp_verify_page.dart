@@ -75,7 +75,7 @@ class _OtpVerifyPageState extends State<OtpVerifyPage> {
       // Check if location services are enabled
       bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
-        print('Location services are disabled.');
+        debugPrint('Location services are disabled.');
         return {'lat': null, 'long': null};
       }
 
@@ -84,20 +84,20 @@ class _OtpVerifyPageState extends State<OtpVerifyPage> {
       if (status.isDenied) {
         status = await Permission.location.request();
         if (status.isDenied) {
-          print('Location permission denied');
+          debugPrint('Location permission denied');
           return {'lat': null, 'long': null};
         }
       }
 
       if (status.isPermanentlyDenied) {
-        print('Location permission permanently denied');
+        debugPrint('Location permission permanently denied');
         return {'lat': null, 'long': null};
       }
 
       // Get current position
       Position position = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 10),
+        timeLimit: const Duration(seconds: 10),
       );
 
       return {
@@ -105,7 +105,7 @@ class _OtpVerifyPageState extends State<OtpVerifyPage> {
         'long': position.longitude,
       };
     } catch (e) {
-      print('Error getting location: $e');
+      debugPrint('Error getting location: $e');
       return {'lat': null, 'long': null};
     }
   }
@@ -144,6 +144,7 @@ class _OtpVerifyPageState extends State<OtpVerifyPage> {
         _startTimer();
 
         // Show success message
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('OTP resent successfully'),
@@ -207,16 +208,18 @@ class _OtpVerifyPageState extends State<OtpVerifyPage> {
       
       if (data['success'] == true) {
         // Show success message
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(data['message'] ?? 'Account verified successfully'),
             backgroundColor: Colors.green,
-            duration: Duration(seconds: 2),
+            duration: const Duration(seconds: 2),
           ),
         );
         
         // Navigate to login page after a short delay
-        await Future.delayed(Duration(seconds: 2));
+        await Future.delayed(const Duration(seconds: 2));
+        if (!mounted) return;
         Navigator.pushReplacementNamed(context, '/login');
       } else {
         setState(() {
@@ -305,11 +308,11 @@ class _OtpVerifyPageState extends State<OtpVerifyPage> {
                       counterText: '',
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: Colors.grey, width: 2),
+                        borderSide: const BorderSide(color: Colors.grey, width: 2),
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: Color(0xFF9B1B1B), width: 2),
+                        borderSide: const BorderSide(color: Color(0xFF9B1B1B), width: 2),
                       ),
                     ),
                     style: const TextStyle(
@@ -400,7 +403,7 @@ class _OtpVerifyPageState extends State<OtpVerifyPage> {
                 height: 56,
                 child: ElevatedButton(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Color(0xFF9B1B1B),
+                    backgroundColor: const Color(0xFF9B1B1B),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),

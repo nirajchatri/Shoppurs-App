@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../services/customer_service.dart';
-import '../../services/auth_service.dart';
 import '../../models/customer_model.dart';
 import '../../models/customer_lead_model.dart';
 import '../../widgets/error_message_widget.dart';
@@ -25,7 +24,6 @@ class CreateCustomerPage extends StatefulWidget {
 
 class _CreateCustomerPageState extends State<CreateCustomerPage> {
   final CustomerService _customerService = CustomerService();
-  final AuthService _authService = AuthService();
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   
   // Controllers for basic info
@@ -43,18 +41,16 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
 
   // Address mode - single or multiple
   bool _multipleAddresses = false;
-  List<AddressForm> _addresses = [];
+  final List<AddressForm> _addresses = [];
 
   // Loading and error states
   bool _isLoading = false;
   String? _error;
-  String? _userRole;
   String _selectedLocationText = '';
 
   @override
   void initState() {
     super.initState();
-    _loadUserRole();
     // Initialize with one address for multiple mode
     _addresses.add(AddressForm());
     // Set default password
@@ -99,13 +95,6 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
     super.dispose();
   }
 
-  Future<void> _loadUserRole() async {
-    final user = await _authService.getUser();
-    setState(() {
-      _userRole = user?.role.toLowerCase();
-    });
-  }
-
   void _addAddress() {
     setState(() {
       _addresses.add(AddressForm());
@@ -120,13 +109,31 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
     }
   }
 
+  String _addressQueryForMap() {
+    final parts = <String>[
+      _addressController.text.trim(),
+      _cityController.text.trim(),
+      _provinceController.text.trim(),
+      _zipController.text.trim(),
+    ];
+    final country = widget.leadData?.custldCountry?.trim() ?? '';
+    if (country.isNotEmpty) {
+      parts.add(country);
+    } else if (parts.any((part) => part.isNotEmpty)) {
+      parts.add('India');
+    }
+    return parts.where((part) => part.isNotEmpty).join(', ');
+  }
+
   Future<void> _openLocationPicker() async {
+    final addressQuery = _addressQueryForMap();
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(
         builder: (context) => LocationPickerMap(
           initialLat: _latController.text.isNotEmpty ? double.tryParse(_latController.text) : null,
           initialLng: _longController.text.isNotEmpty ? double.tryParse(_longController.text) : null,
+          initialAddress: addressQuery.isNotEmpty ? addressQuery : null,
         ),
       ),
     );
@@ -841,7 +848,7 @@ class _CreateCustomerPageState extends State<CreateCustomerPage> {
                 color: Colors.white,
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.grey.withOpacity(0.3),
+                    color: Colors.grey.withValues(alpha: 0.3),
                     spreadRadius: 1,
                     blurRadius: 5,
                     offset: const Offset(0, -3),

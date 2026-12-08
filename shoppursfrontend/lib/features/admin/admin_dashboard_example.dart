@@ -28,7 +28,7 @@ class AdminDashboardExample extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: color.withOpacity(0.1),
+                      color: color.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Icon(icon, color: color, size: 24),
@@ -90,7 +90,7 @@ class AdminDashboardExample extends StatelessWidget {
                 gradient: LinearGradient(
                   colors: [
                     const Color(0xFF9B1B1B),
-                    const Color(0xFF9B1B1B).withOpacity(0.8),
+                    const Color(0xFF9B1B1B).withValues(alpha: 0.8),
                   ],
                 ),
                 borderRadius: BorderRadius.circular(16),
@@ -111,7 +111,7 @@ class AdminDashboardExample extends StatelessWidget {
                     'Manage your system operations and customer data.',
                     style: TextStyle(
                       fontSize: 16,
-                      color: Colors.white.withOpacity(0.9),
+                      color: Colors.white.withValues(alpha: 0.9),
                     ),
                   ),
                 ],

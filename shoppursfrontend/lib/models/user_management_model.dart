@@ -111,7 +111,7 @@ class UserManagementUser {
       province: json['PROVINCE']?.toString() ?? '',
       zip: json['ZIP']?.toString() ?? '',
       address: json['ADDRESS']?.toString() ?? '',
-      photo: json['PHOTO']?.toString(),
+      photo: (json['photo_url'] ?? json['PHOTO'])?.toString(),
       fcmToken: json['FCM_TOKEN']?.toString(),
       createdDate: json['CREATED_DATE'] != null 
           ? DateTime.tryParse(json['CREATED_DATE'].toString()) ?? DateTime.now()
@@ -211,9 +211,13 @@ class UserDetailsResponse {
 
   factory UserDetailsResponse.fromJson(Map<String, dynamic> json) {
     return UserDetailsResponse(
-      user: UserManagementUser.fromJson(json['user']),
+      user: UserManagementUser.fromJson(
+        Map<String, dynamic>.from(json['user'] as Map),
+      ),
       employeeStats: json['employeeStats'] != null 
-          ? EmployeeStats.fromJson(json['employeeStats']) 
+          ? EmployeeStats.fromJson(
+              Map<String, dynamic>.from(json['employeeStats'] as Map),
+            ) 
           : null,
     );
   }
@@ -301,9 +305,13 @@ class UserSearchResponse {
   factory UserSearchResponse.fromJson(Map<String, dynamic> json) {
     return UserSearchResponse(
       users: (json['users'] as List)
-          .map((user) => UserManagementUser.fromJson(user))
+          .map((user) => UserManagementUser.fromJson(
+                Map<String, dynamic>.from(user as Map),
+              ))
           .toList(),
-      pagination: UserSearchPagination.fromJson(json['pagination']),
+      pagination: UserSearchPagination.fromJson(
+        Map<String, dynamic>.from(json['pagination'] as Map),
+      ),
       searchQuery: json['searchQuery']?.toString() ?? '',
       userTypeFilter: json['userTypeFilter']?.toString(),
     );

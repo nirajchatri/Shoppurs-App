@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../utils/app_utils.dart';
 
 class OrderSuccessPage extends StatelessWidget {
   final Map<String, dynamic> orderDetails;
@@ -18,8 +19,8 @@ class OrderSuccessPage extends StatelessWidget {
               Container(
                 width: 120,
                 height: 120,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFDFF5E2),
+                decoration: const BoxDecoration(
+                  color: Color(0xFFDFF5E2),
                   shape: BoxShape.circle,
                 ),
                 child: const Icon(
@@ -38,7 +39,7 @@ class OrderSuccessPage extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                'Order #${orderDetails['orderNumber']}',
+                'Order #${formatOrderNumber(orderDetails['orderNumber'])}',
                 style: const TextStyle(
                   fontSize: 16,
                   color: Colors.grey,

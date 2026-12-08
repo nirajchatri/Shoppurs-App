@@ -7,11 +7,13 @@ import 'package:permission_handler/permission_handler.dart';
 class LocationPickerMap extends StatefulWidget {
   final double? initialLat;
   final double? initialLng;
+  final String? initialAddress;
 
   const LocationPickerMap({
     Key? key,
     this.initialLat,
     this.initialLng,
+    this.initialAddress,
   }) : super(key: key);
 
   @override
@@ -22,8 +24,8 @@ class _LocationPickerMapState extends State<LocationPickerMap> {
   GoogleMapController? _mapController;
   LatLng _currentPosition = const LatLng(19.0760, 72.8777); // Mumbai default
   LatLng? _selectedPosition;
-  Set<Marker> _markers = {};
-  TextEditingController _searchController = TextEditingController();
+  final Set<Marker> _markers = {};
+  final TextEditingController _searchController = TextEditingController();
   bool _isLoading = false;
   bool _isSearching = false;
   String _selectedAddress = '';
@@ -31,11 +33,18 @@ class _LocationPickerMapState extends State<LocationPickerMap> {
   @override
   void initState() {
     super.initState();
+    final initialAddress = widget.initialAddress?.trim() ?? '';
+    if (initialAddress.isNotEmpty) {
+      _searchController.text = initialAddress;
+    }
+
     if (widget.initialLat != null && widget.initialLng != null) {
       _currentPosition = LatLng(widget.initialLat!, widget.initialLng!);
       _selectedPosition = _currentPosition;
       _addMarker(_currentPosition);
       _getAddressFromLatLng(_currentPosition);
+    } else if (initialAddress.isNotEmpty) {
+      _searchLocation(fallbackToCurrentLocation: true);
     } else {
       _getCurrentLocation();
     }
@@ -68,12 +77,10 @@ class _LocationPickerMapState extends State<LocationPickerMap> {
           }
         });
         
-        _mapController?.animateCamera(
-          CameraUpdate.newLatLng(newPosition),
-        );
+        _moveCamera(newPosition);
       }
     } catch (e) {
-      print('Error getting location: $e');
+      debugPrint('Error getting location: $e');
     } finally {
       setState(() => _isLoading = false);
     }
@@ -98,36 +105,56 @@ class _LocationPickerMapState extends State<LocationPickerMap> {
         });
       }
     } catch (e) {
-      print('Error getting address: $e');
+      debugPrint('Error getting address: $e');
     }
   }
 
-  Future<void> _searchLocation() async {
+  Future<void> _searchLocation({bool fallbackToCurrentLocation = false}) async {
     final query = _searchController.text.trim();
     if (query.isEmpty) return;
 
-    setState(() => _isSearching = true);
+    setState(() {
+      _isSearching = true;
+      _isLoading = true;
+    });
 
     try {
       List<Location> locations = await locationFromAddress(query);
       if (locations.isNotEmpty) {
         final location = locations.first;
         final position = LatLng(location.latitude, location.longitude);
-        
+
+        setState(() {
+          _currentPosition = position;
+        });
         _addMarker(position);
         _getAddressFromLatLng(position);
-        
-        _mapController?.animateCamera(
-          CameraUpdate.newLatLngZoom(position, 16),
-        );
+        _moveCamera(position, zoom: 16);
+      } else if (fallbackToCurrentLocation) {
+        await _getCurrentLocation();
       } else {
         _showErrorSnackBar('Location not found. Please try a different search term.');
       }
     } catch (e) {
-      _showErrorSnackBar('Error searching location. Please try again.');
+      if (fallbackToCurrentLocation) {
+        await _getCurrentLocation();
+      } else {
+        _showErrorSnackBar('Error searching location. Please try again.');
+      }
     } finally {
-      setState(() => _isSearching = false);
+      if (mounted) {
+        setState(() {
+          _isSearching = false;
+          _isLoading = false;
+        });
+      }
     }
+  }
+
+  void _moveCamera(LatLng position, {double zoom = 16}) {
+    _mapController?.animateCamera(
+      CameraUpdate.newLatLngZoom(position, zoom),
+    );
   }
 
   void _showErrorSnackBar(String message) {
@@ -209,6 +236,7 @@ class _LocationPickerMapState extends State<LocationPickerMap> {
             ),
             onMapCreated: (GoogleMapController controller) {
               _mapController = controller;
+              _moveCamera(_selectedPosition ?? _currentPosition, zoom: 16);
             },
             onTap: _onMapTap,
             markers: _markers,
@@ -227,7 +255,7 @@ class _LocationPickerMapState extends State<LocationPickerMap> {
                 borderRadius: BorderRadius.circular(12),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.1),
+                    color: Colors.black.withValues(alpha: 0.1),
                     blurRadius: 8,
                     offset: const Offset(0, 2),
                   ),
@@ -302,7 +330,7 @@ class _LocationPickerMapState extends State<LocationPickerMap> {
                   borderRadius: BorderRadius.circular(12),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withOpacity(0.1),
+                      color: Colors.black.withValues(alpha: 0.1),
                       blurRadius: 8,
                       offset: const Offset(0, -2),
                     ),

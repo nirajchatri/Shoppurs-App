@@ -8,7 +8,7 @@ import '../../config/api_config.dart';
 import 'package:http_parser/http_parser.dart' as http_parser;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:geocoding/geocoding.dart';
+import '../../utils/app_utils.dart';
 
 class AdminEditRetailerPage extends StatefulWidget {
   const AdminEditRetailerPage({Key? key}) : super(key: key);
@@ -22,7 +22,6 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
   final AuthService _authService = AuthService();
   final ImagePicker _picker = ImagePicker();
   bool isLoading = false;
-  String? _error;
   int? _retailerId;
   String? _userRole;
 
@@ -103,11 +102,7 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
   };
 
   // Google Maps related variables
-  GoogleMapController? _mapController;
   LatLng _currentPosition = const LatLng(19.0760, 72.8777); // Default to Mumbai
-  bool _isMapLoading = true;
-  Set<Marker> _markers = {};
-  bool _isLocationPermissionGranted = false;
 
   @override
   void initState() {
@@ -134,7 +129,7 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
         _userRole = user?.role.toLowerCase();
       });
     } catch (e) {
-      print('Error loading user role: $e');
+      debugPrint('Error loading user role: $e');
     }
   }
 
@@ -173,11 +168,10 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
       _shopOpenStatus = data['SHOP_OPEN_STATUS'] ?? 'Y';
       
       // Set current position if available
-      if (data['RET_LAT'] != null && data['RET_LONG'] != null) {
-        _currentPosition = LatLng(
-          double.parse(data['RET_LAT'].toString()),
-          double.parse(data['RET_LONG'].toString()),
-        );
+      final lat = double.tryParse(data['RET_LAT']?.toString() ?? '');
+      final lng = double.tryParse(data['RET_LONG']?.toString() ?? '');
+      if (lat != null && lng != null) {
+        _currentPosition = LatLng(lat, lng);
       }
       
       // Set current photo URL
@@ -185,6 +179,75 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
         _currentPhotoUrl = data['RET_PHOTO'];
       }
     });
+  }
+
+  Future<void> _resetRetailerPassword() async {
+    if (_retailerId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Retailer ID not found'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reset Password'),
+        content: const Text(
+          'Reset this retailer login password to default 123456?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() => isLoading = true);
+    try {
+      final token = await _authService.getToken();
+      if (token == null) throw Exception('No authentication token found');
+
+      final response = await http.put(
+        Uri.parse(ApiConfig.adminResetRetailerPassword(_retailerId!)),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+        },
+      );
+      final data = jsonDecode(response.body);
+      if (response.statusCode == 200 && data['success'] == true) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Password reset to 123456'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      } else {
+        throw Exception(data['message'] ?? 'Failed to reset password');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString()),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
   }
 
   Future<void> _updateRetailer() async {
@@ -231,8 +294,8 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
       });
 
       // Add form fields based on user role
-      print('User role: $_userRole');
-      print('Retailer ID: $_retailerId');
+      debugPrint('User role: $_userRole');
+      debugPrint('Retailer ID: $_retailerId');
       
       // Validate minimum required fields
       if (_retailerNameController.text.trim().isEmpty) {
@@ -264,7 +327,7 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
           'RET_LONG': _currentPosition.longitude.toString(),
           
           // Status fields
-          'SHOP_OPEN_STATUS': _shopOpenStatus == 'Y' ? '1' : '0',
+          'SHOP_OPEN_STATUS': (_shopOpenStatus == 'Y' || _shopOpenStatus == '1') ? 'Y' : 'N',
           'RET_DEL_STATUS': 'active',
           
           // Optional fields (can be empty)
@@ -273,20 +336,20 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
           'RET_GST_NO': _gstController.text.trim(),
         };
         
-        print('=== ADMIN EDIT RETAILER PAYLOAD DEBUG ===');
-        print('Retailer ID: $_retailerId');
-        print('Endpoint: ${ApiConfig.baseUrl}/api/admin/edit-retailer/$_retailerId');
-        print('Admin fields:');
+        debugPrint('=== ADMIN EDIT RETAILER PAYLOAD DEBUG ===');
+        debugPrint('Retailer ID: $_retailerId');
+        debugPrint('Endpoint: ${ApiConfig.baseUrl}/api/admin/edit-retailer/$_retailerId');
+        debugPrint('Admin fields:');
         adminFields.forEach((key, value) {
-          print('  $key: $value');
+          debugPrint('  $key: $value');
         });
-        print('Image field name: profileImage');
-        print('Image selected: ${_selectedImage != null}');
+        debugPrint('Image field name: profileImage');
+        debugPrint('Image selected: ${_selectedImage != null}');
         if (_selectedImage != null) {
-          print('Image path: ${_selectedImage!.path}');
-          print('Image size: ${_selectedImage!.lengthSync()} bytes');
+          debugPrint('Image path: ${_selectedImage!.path}');
+          debugPrint('Image size: ${_selectedImage!.lengthSync()} bytes');
         }
-        print('=== END PAYLOAD DEBUG ===');
+        debugPrint('=== END PAYLOAD DEBUG ===');
         
         request.fields.addAll(adminFields);
       } else {
@@ -318,7 +381,9 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
         if (_selectedState != null && _selectedState!.isNotEmpty) {
           employeeFields['RET_STATE'] = _selectedState!;
         }
-        print('Employee fields: $employeeFields');
+        employeeFields['RET_LAT'] = _currentPosition.latitude.toString();
+        employeeFields['RET_LONG'] = _currentPosition.longitude.toString();
+        debugPrint('Employee fields: $employeeFields');
         request.fields.addAll(employeeFields);
       }
       
@@ -359,15 +424,15 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
       }
 
       // Send request
-      print('Sending request to: ${request.url}');
-      print('Request fields: ${request.fields}');
-      print('Request files count: ${request.files.length}');
+      debugPrint('Sending request to: ${request.url}');
+      debugPrint('Request fields: ${request.fields}');
+      debugPrint('Request files count: ${request.files.length}');
       
       final streamedResponse = await request.send();
       final response = await http.Response.fromStream(streamedResponse);
       
-      print('Response status: ${response.statusCode}');
-      print('Response body: ${response.body}');
+      debugPrint('Response status: ${response.statusCode}');
+      debugPrint('Response body: ${response.body}');
       
       final data = jsonDecode(response.body);
 
@@ -460,6 +525,7 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
         imageQuality: 80,
         maxWidth: 800,
         maxHeight: 800,
+        requestFullMetadata: false,
       );
       
       if (image != null) {
@@ -468,6 +534,7 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error selecting image: ${e.toString()}'),
@@ -480,69 +547,12 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
   Future<void> _checkLocationPermission() async {
     bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
-      setState(() {
-        _isMapLoading = false;
-      });
       return;
     }
 
     LocationPermission permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
-
-    if (permission == LocationPermission.deniedForever) {
-      setState(() {
-        _isMapLoading = false;
-      });
-      return;
-    }
-
-    setState(() {
-      _isLocationPermissionGranted = true;
-      _isMapLoading = false;
-    });
-    _updateMarkers();
-  }
-
-  void _updateMarkers() {
-    _markers = {
-      Marker(
-        markerId: const MarkerId('selected_location'),
-        position: _currentPosition,
-        draggable: true,
-        onDragEnd: (newPosition) {
-          setState(() {
-            _currentPosition = newPosition;
-          });
-          _getAddressFromLatLng(newPosition);
-        },
-      ),
-    };
-  }
-
-  Future<void> _getAddressFromLatLng(LatLng position) async {
-    try {
-      List<Placemark> placemarks = await placemarkFromCoordinates(
-        position.latitude,
-        position.longitude,
-      );
-
-      if (placemarks.isNotEmpty) {
-        Placemark place = placemarks[0];
-        setState(() {
-          _addressController.text = '${place.street}, ${place.subLocality}';
-          _pinCodeController.text = place.postalCode ?? '';
-          if (_states.contains(place.administrativeArea)) {
-            _selectedState = place.administrativeArea;
-            if (_citiesByState[_selectedState!]?.contains(place.locality) ?? false) {
-              _selectedCity = place.locality;
-            }
-          }
-        });
-      }
-    } catch (e) {
-      print('Error getting address: $e');
+      await Geolocator.requestPermission();
     }
   }
 
@@ -598,7 +608,7 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.grey.withOpacity(0.1),
+                        color: Colors.grey.withValues(alpha: 0.1),
                         spreadRadius: 1,
                         blurRadius: 2,
                         offset: const Offset(0, 1),
@@ -609,79 +619,75 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Profile Photo',
+                        'Retail Shop Photo',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                       const SizedBox(height: 16),
-                      Center(
-                        child: Stack(
-                          children: [
-                            Container(
-                              width: 120,
-                              height: 120,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.grey.withOpacity(0.3),
-                                  width: 2,
-                                ),
-                              ),
-                              child: ClipOval(
-                                child: _selectedImage != null
-                                    ? Image.file(
-                                        _selectedImage!,
-                                        fit: BoxFit.cover,
-                                        width: 120,
-                                        height: 120,
-                                      )
-                                    : _currentPhotoUrl != null
-                                        ? Image.network(
-                                            _currentPhotoUrl!,
-                                            fit: BoxFit.cover,
-                                            width: 120,
-                                            height: 120,
-                                            errorBuilder: (context, error, stackTrace) => Container(
-                                              width: 120,
-                                              height: 120,
-                                              decoration: BoxDecoration(
-                                                color: Colors.grey.shade200,
-                                                borderRadius: BorderRadius.circular(50),
-                                              ),
-                                              child: const Icon(Icons.store, size: 50, color: Colors.grey),
-                                            ),
-                                          )
-                                        : _buildPlaceholderAvatar(),
-                              ),
+                      Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: SizedBox(
+                              width: double.infinity,
+                              height: 200,
+                              child: _selectedImage != null
+                                  ? Image.file(
+                                      _selectedImage!,
+                                      fit: BoxFit.cover,
+                                      width: double.infinity,
+                                      height: 200,
+                                    )
+                                  : _currentPhotoUrl != null
+                                      ? Image.network(
+                                          mediaUrl(
+                                            _currentPhotoUrl,
+                                            folder: 'retailers/profiles',
+                                          ),
+                                          fit: BoxFit.cover,
+                                          width: double.infinity,
+                                          height: 200,
+                                          errorBuilder:
+                                              (context, error, stackTrace) =>
+                                                  _buildPlaceholderAvatar(),
+                                        )
+                                      : _buildPlaceholderAvatar(),
                             ),
-                            Positioned(
-                              bottom: 0,
-                              right: 0,
-                              child: GestureDetector(
-                                onTap: _selectImageSource,
-                                child: Container(
-                                  width: 36,
-                                  height: 36,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF9B1B1B),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: Colors.white,
-                                      width: 2,
-                                    ),
-                                  ),
-                                  child: const Icon(
-                                    Icons.camera_alt,
+                          ),
+                          Positioned(
+                            bottom: 10,
+                            right: 10,
+                            child: GestureDetector(
+                              onTap: _selectImageSource,
+                              child: Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF9B1B1B),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
                                     color: Colors.white,
-                                    size: 18,
+                                    width: 2,
                                   ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(alpha: 0.2),
+                                      blurRadius: 6,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: const Icon(
+                                  Icons.camera_alt,
+                                  color: Colors.white,
+                                  size: 20,
                                 ),
                               ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -696,7 +702,7 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.grey.withOpacity(0.1),
+                        color: Colors.grey.withValues(alpha: 0.1),
                         spreadRadius: 1,
                         blurRadius: 2,
                         offset: const Offset(0, 1),
@@ -791,7 +797,7 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.grey.withOpacity(0.1),
+                        color: Colors.grey.withValues(alpha: 0.1),
                         spreadRadius: 1,
                         blurRadius: 2,
                         offset: const Offset(0, 1),
@@ -941,7 +947,7 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.grey.withOpacity(0.1),
+                        color: Colors.grey.withValues(alpha: 0.1),
                         spreadRadius: 1,
                         blurRadius: 2,
                         offset: const Offset(0, 1),
@@ -988,7 +994,7 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
                         ),
                         const SizedBox(height: 16),
                       ],
-                      // Shop status only for admin users
+                      // Shop status + reset password for admin users
                       if (_userRole == 'admin') ...[
                         const SizedBox(height: 16),
                         Row(
@@ -1007,6 +1013,34 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
                               _shopOpenStatus == 'Y' ? 'Open' : 'Closed',
                               style: TextStyle(
                                 color: _shopOpenStatus == 'Y' ? Colors.green : Colors.red,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: OutlinedButton.icon(
+                                    onPressed:
+                                        isLoading ? null : _resetRetailerPassword,
+                                    icon: const Icon(Icons.lock_reset, size: 16),
+                                    label: const Text('Reset Password'),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFF9B1B1B),
+                                      side: const BorderSide(
+                                        color: Color(0xFF9B1B1B),
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 8,
+                                      ),
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ],
@@ -1058,12 +1092,12 @@ class _AdminEditRetailerPageState extends State<AdminEditRetailerPage> {
 
   Widget _buildPlaceholderAvatar() {
     return Container(
-      width: 120,
-      height: 120,
-      color: Colors.grey.withOpacity(0.2),
+      width: double.infinity,
+      height: 200,
+      color: Colors.grey.withValues(alpha: 0.15),
       child: const Icon(
-        Icons.person,
-        size: 48,
+        Icons.store,
+        size: 56,
         color: Colors.grey,
       ),
     );

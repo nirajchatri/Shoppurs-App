@@ -1,9 +1,16 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import '../../config/api_config.dart';
 import '../../services/retailer_service.dart';
 import '../../services/auth_service.dart';
 import '../../models/user_model.dart';
-import 'package:intl/intl.dart';
-import '../../config/api_config.dart';
+import '../../utils/app_utils.dart';
 
 class RetailerDetailPage extends StatefulWidget {
   const RetailerDetailPage({Key? key}) : super(key: key);
@@ -15,7 +22,9 @@ class RetailerDetailPage extends StatefulWidget {
 class _RetailerDetailPageState extends State<RetailerDetailPage> {
   final RetailerService _retailerService = RetailerService();
   final AuthService _authService = AuthService();
+  final ImagePicker _imagePicker = ImagePicker();
   bool _isLoading = true;
+  bool _isUploadingOwnerPhoto = false;
   String? _error;
   Map<String, dynamic>? _retailerData;
   User? _currentUser;
@@ -36,7 +45,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
         _currentUser = user;
       });
     } catch (e) {
-      print('Error loading current user: $e');
+      debugPrint('Error loading current user: $e');
     }
   }
 
@@ -55,6 +64,105 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
     }
   }
 
+  Future<void> _uploadOwnerPhoto() async {
+    final retailer = _retailerData?['retailer'];
+    final retailerId = retailer?['RET_ID'];
+    if (retailerId == null) return;
+
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from gallery'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a photo'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null) return;
+
+    final picked = await _imagePicker.pickImage(
+      source: source,
+      imageQuality: 85,
+      maxWidth: 1200,
+      requestFullMetadata: false,
+    );
+    if (picked == null) return;
+
+    try {
+      setState(() => _isUploadingOwnerPhoto = true);
+      final token = await _authService.getToken();
+      if (token == null) throw Exception('No authentication token found');
+
+      final role = _currentUser?.role.toLowerCase() ?? 'admin';
+      final endpoint = role == 'employee'
+          ? '${ApiConfig.baseUrl}/api/employee/retailers/$retailerId/edit'
+          : '${ApiConfig.baseUrl}/api/admin/edit-retailer/$retailerId';
+
+      final request = http.MultipartRequest('PUT', Uri.parse(endpoint));
+      request.headers['Authorization'] = 'Bearer $token';
+
+      final extension = picked.path.toLowerCase().split('.').last;
+      final contentType = extension == 'png'
+          ? 'image/png'
+          : extension == 'gif'
+              ? 'image/gif'
+              : 'image/jpeg';
+
+      request.files.add(
+        await http.MultipartFile.fromPath(
+          'ownerPhoto',
+          picked.path,
+          contentType: MediaType.parse(contentType),
+        ),
+      );
+
+      final streamed = await request.send();
+      final response = await http.Response.fromStream(streamed);
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200 && data['success'] == true) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Retail owner photo updated'),
+            backgroundColor: Colors.green,
+          ),
+        );
+        await _loadRetailerDetails();
+      } else {
+        throw Exception(data['message'] ?? 'Failed to upload owner photo');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString()),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isUploadingOwnerPhoto = false);
+    }
+  }
+
+  bool _hasOwnerPhoto(Map<String, dynamic> retailer) {
+    final photo = retailer['RET_OWNER_PHOTO']?.toString();
+    return photo != null &&
+        photo.isNotEmpty &&
+        photo != 'null' &&
+        photo != 'default-photo.jpg';
+  }
+
   Future<void> _loadRetailerDetails() async {
     final args = ModalRoute.of(context)?.settings.arguments;
     if (args == null) {
@@ -67,7 +175,10 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
 
     try {
       // Convert args to int if it's not already
-      final retailerId = args is int ? args : int.parse(args.toString());
+      final retailerId = parseRouteId(args) ?? int.tryParse(args.toString());
+      if (retailerId == null) {
+        throw Exception('Invalid retailer ID');
+      }
       final data = await _retailerService.getRetailerDetails(retailerId);
       setState(() {
         _retailerData = data;
@@ -81,10 +192,15 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
     }
   }
 
-  String _formatDate(String dateStr) {
-    final date = DateTime.parse(dateStr);
-    final formatter = DateFormat('dd MMM yyyy, hh:mm a');
-    return formatter.format(date);
+  String _formatDate(dynamic dateStr) {
+    if (dateStr == null || dateStr.toString().isEmpty) return '';
+    try {
+      final date = parseDateTime(dateStr);
+      final formatter = DateFormat('dd MMM yyyy, hh:mm a');
+      return formatter.format(date);
+    } catch (_) {
+      return dateStr.toString();
+    }
   }
 
   String _formatCurrency(num amount) {
@@ -198,7 +314,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
                                     Expanded(
                                       child: _buildSummaryCard(
                                         'Total Sales',
-                                        _formatCurrency(_retailerData!['sales_summary']['total_sales_amount']),
+                                        _formatCurrency(parseDouble(_retailerData!['sales_summary']['total_sales_amount'])),
                                         Icons.payments_outlined,
                                       ),
                                     ),
@@ -218,7 +334,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
                                     Expanded(
                                       child: _buildSummaryCard(
                                         'Avg. Order Value',
-                                        _formatCurrency(_retailerData!['sales_summary']['average_order_value']),
+                                        _formatCurrency(parseDouble(_retailerData!['sales_summary']['average_order_value'])),
                                         Icons.analytics_outlined,
                     ),
                   ),
@@ -229,101 +345,8 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
                           ),
                           const SizedBox(height: 16),
                           // Recent Orders
-                          if (_retailerData!['recent_orders'].isNotEmpty) ...[
-                            Container(
-                              padding: const EdgeInsets.all(16),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-              const Text(
-                                    'Recent Orders',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                                      fontSize: 16,
-                ),
-              ),
-                                  const SizedBox(height: 16),
-                                  ListView.separated(
-                                    shrinkWrap: true,
-                                    physics: const NeverScrollableScrollPhysics(),
-                                    itemCount: _retailerData!['recent_orders'].length,
-                                    separatorBuilder: (context, index) => const Divider(height: 24),
-                                    itemBuilder: (context, index) {
-                                      final order = _retailerData!['recent_orders'][index];
-                                      return GestureDetector(
-                                        onTap: () {
-                                          Navigator.pushNamed(
-                                            context,
-                                            '/order-details',
-                                            arguments: order['order_id'],
-                                          );
-                                        },
-                child: Row(
-                                          children: [
-                                            Expanded(
-                                              child: Column(
-                                                crossAxisAlignment: CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    order['order_number'],
-                                                    style: const TextStyle(
-                                                      fontWeight: FontWeight.bold,
-                                                      fontSize: 14,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(height: 4),
-                                                  Text(
-                                                    _formatDate(order['order_date']),
-                                                    style: const TextStyle(
-                                                      color: Colors.grey,
-                                                      fontSize: 12,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                            Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                                                Text(
-                                                  _formatCurrency(order['total_amount']),
-                                                  style: const TextStyle(
-                                                    fontWeight: FontWeight.bold,
-                                                    fontSize: 14,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 4),
-                                                Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                                                    color: _getStatusColor(order['status']).withOpacity(0.1),
-                                                    borderRadius: BorderRadius.circular(4),
-                                                  ),
-                                                  child: Text(
-                                                    order['status'].toUpperCase(),
-                                                    style: TextStyle(
-                                                      color: _getStatusColor(order['status']),
-                                                      fontSize: 12,
-                                                      fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                                          ],
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ],
-                              ),
-              ),
-              const SizedBox(height: 24),
-            ],
+                          _buildRecentOrdersSection(),
+                          const SizedBox(height: 24),
                         ],
                       ),
           ),
@@ -332,36 +355,217 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
     );
   }
 
+  Widget _buildOrderAvatar({double size = 40}) {
+    final retailer = _retailerData?['retailer'];
+    final photo = retailer?['RET_PHOTO']?.toString();
+    final hasPhoto = photo != null && photo.isNotEmpty && photo != 'default-photo.jpg';
+
+    if (hasPhoto) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.network(
+          mediaUrl(photo, folder: 'retailers/profiles'),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _buildBagFallback(size),
+        ),
+      );
+    }
+    return _buildBagFallback(size);
+  }
+
+  Widget _buildBagFallback(double size) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Icon(
+        Icons.shopping_bag_outlined,
+        color: const Color(0xFF9B1B1B),
+        size: size * 0.5,
+      ),
+    );
+  }
+
+  void _openAllOrders() {
+    final retailer = _retailerData?['retailer'];
+    final retailerId = parseInt(retailer?['RET_ID']);
+    if (retailerId == null) return;
+    Navigator.pushNamed(
+      context,
+      '/retailer-all-orders',
+      arguments: {
+        'retailerId': retailerId,
+        'retailerName': retailer?['RET_SHOP_NAME'] ?? retailer?['RET_NAME'],
+        'retailerPhoto': retailer?['RET_PHOTO'],
+      },
+    );
+  }
+
+  Widget _buildRecentOrdersSection() {
+    final recentOrders = List<Map<String, dynamic>>.from(
+      (_retailerData?['recent_orders'] as List? ?? const []).map(
+        (item) => Map<String, dynamic>.from(item as Map),
+      ),
+    );
+    final orders = recentOrders.take(6).toList();
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Recent Orders',
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 16,
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (orders.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                'No delivered orders',
+                style: TextStyle(color: Colors.grey),
+              ),
+            )
+          else
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: orders.length,
+              separatorBuilder: (_, __) => const Divider(height: 24),
+              itemBuilder: (context, index) {
+                final order = orders[index];
+                return GestureDetector(
+                  onTap: () {
+                    Navigator.pushNamed(
+                      context,
+                      '/order-details',
+                      arguments: order['order_id'],
+                    );
+                  },
+                  child: Row(
+                    children: [
+                      _buildOrderAvatar(),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              formatOrderNumber(order['order_number']),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _formatDate(order['order_date']),
+                              style: const TextStyle(
+                                color: Colors.grey,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            _formatCurrency(
+                              parseDouble(order['total_amount']),
+                            ),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _getStatusColor(order['status']?.toString() ?? '')
+                                  .withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              (order['status']?.toString() ?? '').toUpperCase(),
+                              style: TextStyle(
+                                color: _getStatusColor(order['status']?.toString() ?? ''),
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: ElevatedButton(
+              onPressed: _openAllOrders,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF9B1B1B),
+                foregroundColor: Colors.white,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              child: const Text(
+                'Show All Orders',
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildRetailerInfo() {
     final retailer = _retailerData?['retailer'];
     if (retailer == null) return const SizedBox();
 
+    final shopName =
+        retailer['RET_SHOP_NAME'] ?? retailer['RET_NAME'] ?? 'Retailer';
+    final hasQr = _shopQrData(retailer).isNotEmpty;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Shop name title
-        Text(
-          retailer['RET_SHOP_NAME'] ?? retailer['RET_NAME'] ?? 'Retailer',
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 20,
-          ),
-        ),
-        const SizedBox(height: 16),
-        
-        // QR Code section (if available)
-        if (retailer['BARCODE_URL'] != null) ...[
-          _buildQRCodeSection(retailer),
-          const SizedBox(height: 16),
-        ],
-
-        // Retailer photo section
+        // Retailer photo on top
         Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
             boxShadow: [
               BoxShadow(
-                color: Colors.grey.withOpacity(0.1),
+                color: Colors.grey.withValues(alpha: 0.1),
                 spreadRadius: 1,
                 blurRadius: 10,
                 offset: const Offset(0, 2),
@@ -372,7 +576,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
             borderRadius: BorderRadius.circular(12),
             child: retailer['RET_PHOTO'] != null
                 ? Image.network(
-                    retailer['RET_PHOTO'],
+                    mediaUrl(retailer['RET_PHOTO'], folder: 'retailers/profiles'),
                     width: double.infinity,
                     height: 200,
                     fit: BoxFit.cover,
@@ -394,6 +598,40 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
         ),
         const SizedBox(height: 16),
 
+        // Retail store name with small QR icon on the right
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Text(
+                shopName,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 20,
+                ),
+              ),
+            ),
+            if (hasQr)
+              Material(
+                color: const Color(0xFF9B1B1B).withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(10),
+                child: InkWell(
+                  onTap: () => _showShopQrSidePanel(retailer),
+                  borderRadius: BorderRadius.circular(10),
+                  child: const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Icon(
+                      Icons.qr_code_2,
+                      color: Color(0xFF9B1B1B),
+                      size: 22,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 16),
+
         // Retailer details card
         Container(
           padding: const EdgeInsets.all(16),
@@ -402,7 +640,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
             borderRadius: BorderRadius.circular(12),
             boxShadow: [
               BoxShadow(
-                color: Colors.grey.withOpacity(0.1),
+                color: Colors.grey.withValues(alpha: 0.1),
                 spreadRadius: 1,
                 blurRadius: 10,
                 offset: const Offset(0, 2),
@@ -412,9 +650,71 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Retailer name and basic info
+              // Retail owner photo beside retailer name
               Row(
                 children: [
+                  Stack(
+                    children: [
+                      Container(
+                        width: 64,
+                        height: 64,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: const Color(0xFF9B1B1B).withValues(alpha: 0.2),
+                            width: 2,
+                          ),
+                        ),
+                        child: ClipOval(
+                          child: _hasOwnerPhoto(retailer)
+                              ? Image.network(
+                                  mediaUrl(
+                                    retailer['RET_OWNER_PHOTO'],
+                                    folder: 'retailers/profiles',
+                                  ),
+                                  width: 64,
+                                  height: 64,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) =>
+                                      _ownerPhotoFallback(),
+                                )
+                              : _ownerPhotoFallback(),
+                        ),
+                      ),
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: Material(
+                          color: const Color(0xFF9B1B1B),
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: _isUploadingOwnerPhoto
+                                ? null
+                                : _uploadOwnerPhoto,
+                            child: Padding(
+                              padding: const EdgeInsets.all(5),
+                              child: _isUploadingOwnerPhoto
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.camera_alt,
+                                      size: 14,
+                                      color: Colors.white,
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -426,16 +726,16 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
                             fontSize: 18,
                           ),
                         ),
-                        if (retailer['RET_SHOP_NAME'] != null) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            retailer['RET_SHOP_NAME'],
-                            style: const TextStyle(
-                              color: Colors.grey,
-                              fontSize: 14,
-                            ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _hasOwnerPhoto(retailer)
+                              ? 'Retail owner photo'
+                              : 'Tap camera to upload owner photo',
+                          style: TextStyle(
+                            color: Colors.grey.shade600,
+                            fontSize: 12,
                           ),
-                        ],
+                        ),
                       ],
                     ),
                   ),
@@ -559,295 +859,326 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
     );
   }
 
-  Widget _buildQRCodeSection(Map<String, dynamic> retailer) {
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Colors.white,
-            const Color(0xFF9B1B1B).withOpacity(0.02),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.grey.withOpacity(0.1),
-            spreadRadius: 2,
-            blurRadius: 15,
-            offset: const Offset(0, 5),
-          ),
-        ],
+  String _shopQrData(Map<String, dynamic> retailer) {
+    final mobile = retailer['RET_MOBILE_NO']?.toString().trim() ?? '';
+    final digits = mobile.replaceAll(RegExp(r'[^\d]'), '');
+    if (digits.isEmpty) return '';
+    // Match backend QR payload so scanners resolve via get-retailer-by-phone
+    if (digits.length == 10) return '+91$digits';
+    if (digits.startsWith('91') && digits.length == 12) return '+$digits';
+    return mobile.startsWith('+') ? mobile : '+91$digits';
+  }
+
+  Widget _buildShopQrImage({
+    required String data,
+    required double size,
+  }) {
+    return QrImageView(
+      data: data,
+      version: QrVersions.auto,
+      size: size,
+      padding: EdgeInsets.zero,
+      backgroundColor: Colors.white,
+      eyeStyle: const QrEyeStyle(
+        eyeShape: QrEyeShape.square,
+        color: Color(0xFF000000),
       ),
-      child: Column(
-        children: [
-          // Header with icon and title
-          Container(
-            padding: const EdgeInsets.all(20),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF9B1B1B).withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Icon(
-                    Icons.qr_code_2,
-                    color: Color(0xFF9B1B1B),
-                    size: 24,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                const Text(
-                  'Shop QR Code',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF9B1B1B),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          
-          // QR Code with enhanced styling
-          GestureDetector(
-            onTap: () => _showQRCodeFullScreen(retailer),
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 20),
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: const Color(0xFF9B1B1B).withOpacity(0.1),
-                  width: 2,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFF9B1B1B).withOpacity(0.05),
-                    spreadRadius: 1,
-                    blurRadius: 10,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Column(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: Image.network(
-                      retailer['BARCODE_URL'],
-                      width: 200,
-                      height: 200,
-                      fit: BoxFit.contain,
-                      errorBuilder: (context, error, stackTrace) => Container(
-                        width: 200,
-                        height: 200,
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade100,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Icon(
-                          Icons.qr_code,
-                          size: 100,
-                          color: Colors.grey,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF9B1B1B).withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      retailer['RET_MOBILE_NO']?.toString() ?? 'N/A',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF9B1B1B),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          
-          // Action buttons and description
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: () => _showQRCodeFullScreen(retailer),
-                        icon: const Icon(Icons.fullscreen, size: 18),
-                        label: const Text('View Full Size'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF9B1B1B),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _shareQRCode(retailer),
-                        icon: const Icon(Icons.share, size: 18),
-                        label: const Text('Share'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFF9B1B1B),
-                          side: const BorderSide(color: Color(0xFF9B1B1B)),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.blue.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: Colors.blue.shade200,
-                      width: 1,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.info_outline,
-                        color: Colors.blue.shade700,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Customers can scan this QR code to view shop details and place orders',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.blue.shade700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+      dataModuleStyle: const QrDataModuleStyle(
+        dataModuleShape: QrDataModuleShape.square,
+        color: Color(0xFF000000),
+      ),
+      errorStateBuilder: (context, error) => SizedBox(
+        width: size,
+        height: size,
+        child: const Center(
+          child: Icon(Icons.qr_code, size: 64, color: Colors.grey),
+        ),
       ),
     );
   }
 
-  void _showQRCodeFullScreen(Map<String, dynamic> retailer) {
-    showDialog(
+  Widget _ownerPhotoFallback() {
+    return Container(
+      width: 64,
+      height: 64,
+      color: const Color(0xFF9B1B1B).withValues(alpha: 0.08),
+      child: const Icon(Icons.person, color: Color(0xFF9B1B1B), size: 30),
+    );
+  }
+
+  Widget _buildRetailerAvatar(Map<String, dynamic> retailer, {double size = 48}) {
+    final ownerPhoto = retailer['RET_OWNER_PHOTO']?.toString();
+    final shopPhoto = retailer['RET_PHOTO']?.toString();
+    final photo = (_hasOwnerPhoto(retailer) ? ownerPhoto : shopPhoto) ?? '';
+    final hasPhoto =
+        photo.isNotEmpty && photo != 'null' && photo != 'default-photo.jpg';
+
+    return ClipOval(
+      child: hasPhoto
+          ? Image.network(
+              mediaUrl(photo, folder: 'retailers/profiles'),
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => _avatarFallback(size),
+            )
+          : _avatarFallback(size),
+    );
+  }
+
+  Widget _avatarFallback(double size) {
+    return Container(
+      width: size,
+      height: size,
+      color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
+      child: Icon(Icons.person, size: size * 0.5, color: const Color(0xFF9B1B1B)),
+    );
+  }
+
+  void _showShopQrSidePanel(Map<String, dynamic> retailer) {
+    final qrData = _shopQrData(retailer);
+    if (qrData.isEmpty) return;
+
+    final shopName =
+        retailer['RET_SHOP_NAME'] ?? retailer['RET_NAME'] ?? 'Shop';
+    final mobileLabel = retailer['RET_MOBILE_NO']?.toString() ?? 'N/A';
+    final screen = MediaQuery.of(context).size;
+
+    showGeneralDialog(
       context: context,
-      builder: (context) => Dialog(
-        backgroundColor: Colors.transparent,
-        child: Container(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Shop QR Code',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close, color: Colors.white),
+      barrierDismissible: true,
+      barrierLabel: 'Shop QR Code',
+      barrierColor: Colors.black.withValues(alpha: 0.45),
+      transitionDuration: const Duration(milliseconds: 320),
+      pageBuilder: (context, animation, secondaryAnimation) {
+        return Align(
+          alignment: Alignment.centerRight,
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              width: screen.width * 0.92,
+              height: screen.height * 0.94,
+              margin: EdgeInsets.only(
+                top: screen.height * 0.03,
+                bottom: screen.height * 0.03,
+                right: 8,
+              ),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(24),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.18),
+                    blurRadius: 24,
+                    offset: const Offset(-4, 0),
                   ),
                 ],
               ),
-              const SizedBox(height: 20),
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                ),
+              child: SafeArea(
                 child: Column(
                   children: [
-                    Image.network(
-                      retailer['BARCODE_URL'],
-                      width: 300,
-                      height: 300,
-                      fit: BoxFit.contain,
-                      errorBuilder: (context, error, stackTrace) => Container(
-                        width: 300,
-                        height: 300,
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade100,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Icon(
-                          Icons.qr_code,
-                          size: 150,
-                          color: Colors.grey,
-                        ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                      child: Row(
+                        children: [
+                          _buildRetailerAvatar(retailer, size: 52),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  shopName,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  mobileLabel,
+                                  style: TextStyle(
+                                    color: Colors.grey.shade700,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.pop(context),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    Text(
-                      retailer['RET_SHOP_NAME'] ?? retailer['RET_NAME'] ?? 'Shop',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      retailer['RET_MOBILE_NO']?.toString() ?? 'N/A',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: Colors.grey,
+                    const Divider(height: 1),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
+                        child: Column(
+                          children: [
+                            const Text(
+                              'Shop QR Code',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF9B1B1B),
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(18),
+                                gradient: const LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Color(0xFFE8B4B4),
+                                    Color(0xFF9B1B1B),
+                                  ],
+                                ),
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: _buildShopQrImage(
+                                  data: qrData,
+                                  size: 220,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF8F6F9),
+                                borderRadius: BorderRadius.circular(24),
+                                border: Border.all(color: Colors.grey.shade200),
+                              ),
+                              child: Text(
+                                mobileLabel,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF9B1B1B),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: () => _shareQRCode(retailer),
+                                    icon: const Icon(Icons.share, size: 18),
+                                    label: const Text('Share QR'),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFF9B1B1B),
+                                      side: BorderSide(
+                                        color: Colors.grey.shade300,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 14,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: () {
+                                      ScaffoldMessenger.of(this.context)
+                                          .showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'QR ready to scan from this panel',
+                                          ),
+                                          backgroundColor: Colors.green,
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.qr_code_scanner,
+                                        size: 18),
+                                    label: const Text('Scan View'),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFF9B1B1B),
+                                      side: BorderSide(
+                                        color: Colors.grey.shade300,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 14,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.blue.shade50,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                'Scan this QR code to open the shop using mobile number $mobileLabel',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.blue.shade700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
+      transitionBuilder: (context, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(1, 0),
+            end: Offset.zero,
+          ).animate(curved),
+          child: child,
+        );
+      },
     );
   }
 
   void _shareQRCode(Map<String, dynamic> retailer) {
-    // You can implement share functionality here
-    // For now, just show a snackbar
+    final qrData = _shopQrData(retailer);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('QR Code for ${retailer['RET_SHOP_NAME'] ?? retailer['RET_NAME']} ready to share'),
+        content: Text(
+          'Shop QR for ${retailer['RET_SHOP_NAME'] ?? retailer['RET_NAME']} ($qrData)',
+        ),
         backgroundColor: Colors.green,
       ),
     );

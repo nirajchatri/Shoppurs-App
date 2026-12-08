@@ -66,8 +66,8 @@ class _CustomerManagementHubState extends State<CustomerManagementHub> {
             borderRadius: BorderRadius.circular(16),
             gradient: LinearGradient(
               colors: [
-                color.withOpacity(0.1),
-                color.withOpacity(0.05),
+                color.withValues(alpha: 0.1),
+                color.withValues(alpha: 0.05),
               ],
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
@@ -79,7 +79,7 @@ class _CustomerManagementHubState extends State<CustomerManagementHub> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: color.withOpacity(0.2),
+                  color: color.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Icon(
@@ -260,7 +260,7 @@ class _CustomerManagementHubState extends State<CustomerManagementHub> {
                       _getWelcomeMessage(),
                       style: TextStyle(
                         fontSize: 16,
-                        color: Colors.white.withOpacity(0.9),
+                        color: Colors.white.withValues(alpha: 0.9),
                         height: 1.4,
                       ),
                     ),
@@ -314,24 +314,24 @@ class _CustomerManagementHubState extends State<CustomerManagementHub> {
               margin: const EdgeInsets.symmetric(horizontal: 20),
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: const Color(0xFF9B1B1B).withOpacity(0.05),
+                color: const Color(0xFF9B1B1B).withValues(alpha: 0.05),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: const Color(0xFF9B1B1B).withOpacity(0.2),
+                  color: const Color(0xFF9B1B1B).withValues(alpha: 0.2),
                 ),
               ),
-              child: Column(
+              child: const Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
                       Icon(
                         Icons.info_outline,
-                        color: const Color(0xFF9B1B1B),
+                        color: Color(0xFF9B1B1B),
                         size: 20,
                       ),
-                      const SizedBox(width: 8),
-                      const Text(
+                      SizedBox(width: 8),
+                      Text(
                         'Key Features',
                         style: TextStyle(
                           fontSize: 16,
@@ -341,8 +341,8 @@ class _CustomerManagementHubState extends State<CustomerManagementHub> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  const Text(
+                  SizedBox(height: 12),
+                  Text(
                     '• Automatic retailer profile creation\n'
                     '• QR code generation for easy identification\n'
                     '• Multiple address support\n'

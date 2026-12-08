@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../../services/retailer_service.dart';
 import 'dart:async';
+import '../../utils/app_utils.dart';
+import '../orders/orders_page.dart';
 
 class RetailerSelectionPage extends StatefulWidget {
   const RetailerSelectionPage({Key? key}) : super(key: key);
@@ -101,8 +104,10 @@ class _RetailerSelectionPageState extends State<RetailerSelectionPage> {
             _isLoading = false;
           }
           
-          _currentPage = pagination['currentPage'] + 1;
-          _hasMoreData = pagination['hasNextPage'] ?? false;
+          final currentPage = parseInt(pagination['currentPage']) ?? _currentPage;
+          final totalPages = parseInt(pagination['totalPages']) ?? currentPage;
+          _currentPage = currentPage + 1;
+          _hasMoreData = pagination['hasNextPage'] == true || currentPage < totalPages;
         });
       }
     } catch (e) {
@@ -190,6 +195,85 @@ class _RetailerSelectionPageState extends State<RetailerSelectionPage> {
     }
   }
 
+  Future<void> _openRetailerQrScanner() async {
+    final status = await Permission.camera.status;
+    if (!status.isGranted) {
+      final result = await Permission.camera.request();
+      if (!result.isGranted) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Camera permission is required for QR code scanning'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => QRCodeScannerPage(
+          onQRCodeScanned: _onRetailerQrScanned,
+          title: 'Scan Retailer QR Code',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onRetailerQrScanned(String qrValue) async {
+    final phone = normalizePhoneFromQr(qrValue);
+    if (phone.length < 10) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Invalid retailer QR code'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    try {
+      final retailer = await _retailerService.getRetailerByPhone(phone);
+      if (!mounted) return;
+
+      final phoneNumber = retailer['RET_MOBILE_NO']?.toString() ?? phone;
+      final shopName = retailer['RET_SHOP_NAME']?.toString() ??
+          retailer['RET_NAME']?.toString() ??
+          '';
+
+      await _retailerService.storeSelectedRetailerPhone(phoneNumber);
+      if (shopName.isNotEmpty) {
+        await _retailerService.storeSelectedRetailerShopName(shopName);
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _selectedRetailerPhone = phoneNumber;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Selected retailer: ${retailer['RET_NAME']}'),
+          backgroundColor: Colors.green,
+        ),
+      );
+
+      Navigator.pushReplacementNamed(context, '/cart');
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Retailer not found: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   Widget _buildRetailerCard(Map<String, dynamic> retailer) {
     final isSelected = _selectedRetailerPhone == retailer['RET_MOBILE_NO']?.toString();
     
@@ -214,7 +298,7 @@ class _RetailerSelectionPageState extends State<RetailerSelectionPage> {
                 borderRadius: BorderRadius.circular(8),
                 child: retailer['RET_PHOTO'] != null
                     ? Image.network(
-                        retailer['RET_PHOTO'],
+                        mediaUrl(retailer['RET_PHOTO'], folder: 'retailers/profiles'),
                         width: 60,
                         height: 60,
                         fit: BoxFit.cover,
@@ -289,7 +373,7 @@ class _RetailerSelectionPageState extends State<RetailerSelectionPage> {
       width: 60,
       height: 60,
       decoration: BoxDecoration(
-        color: const Color(0xFF9B1B1B).withOpacity(0.1),
+        color: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(8),
       ),
       child: const Icon(
@@ -323,35 +407,61 @@ class _RetailerSelectionPageState extends State<RetailerSelectionPage> {
       ),
       body: Column(
         children: [
-          // Search Bar
+          // Search Bar + QR scan
           Padding(
             padding: const EdgeInsets.all(16),
-            child: TextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText: 'Search retailers by name or phone...',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _searchController.text.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() {
-                            _searchResults = [];
-                            _showSearchResults = false;
-                            _searchError = '';
-                          });
-                        },
-                      )
-                    : null,
-                filled: true,
-                fillColor: Colors.white,
-                contentPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    decoration: InputDecoration(
+                      hintText: 'Search retailers by name or phone...',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _searchController.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear),
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() {
+                                  _searchResults = [];
+                                  _showSearchResults = false;
+                                  _searchError = '';
+                                });
+                              },
+                            )
+                          : null,
+                      filled: true,
+                      fillColor: Colors.white,
+                      contentPadding: const EdgeInsets.symmetric(
+                        vertical: 12,
+                        horizontal: 16,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+                const SizedBox(width: 8),
+                Material(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  child: InkWell(
+                    onTap: _openRetailerQrScanner,
+                    borderRadius: BorderRadius.circular(12),
+                    child: const SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Icon(
+                        Icons.qr_code_scanner,
+                        color: Color(0xFF9B1B1B),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           

@@ -1,16 +1,19 @@
+import 'package:flutter/foundation.dart';
 class ApiConfig {
   // =============================================================================
   // ENVIRONMENT CONFIGURATION
   // =============================================================================
   // Change this to switch between environments
-  static const Environment _currentEnvironment = Environment.development;
+  // Play Store / production builds must use the live API host.
+  static const Environment _currentEnvironment = Environment.local;
   
   // Environment-specific URLs
   static const Map<Environment, String> _baseUrls = {
     Environment.development: 'https://api.shoppurs.in',
     Environment.staging: 'https://staging-api.yourapp.com',
-    Environment.production: 'https://api.yourapp.com',
-    Environment.local: 'http://localhost:3000',
+    Environment.production: 'https://api.shoppurs.in',
+    // Phone cannot use localhost; use this Mac's LAN address for the live local API.
+    Environment.local: 'http://192.168.1.4:3000',
   };
   
   // Get the current base URL
@@ -50,6 +53,7 @@ class ApiConfig {
   static String get productsGetByBarcode => '$baseUrl/api/products/get-by-barcode';
   static String productsByCategory(int categoryId) => '$baseUrl/api/products/category/$categoryId';
   static String productsBySubCategory(int subCategoryId) => '$baseUrl/api/products/subcategory/$subCategoryId';
+  static String productsByBrand(int brandId) => '$baseUrl/api/products/brand/$brandId';
   static String productsDetails(int productId) => '$baseUrl/api/products/details/$productId';
   
   // =============================================================================
@@ -92,6 +96,14 @@ class ApiConfig {
   static String adminEditOrderStatus(int orderId) => '$baseUrl/api/admin/edit-order-status/$orderId';
   static String adminEditProduct(int productId) => '$baseUrl/api/admin/edit-product/$productId';
   static String adminEmployeeOrders(int userId) => '$baseUrl/api/admin/employee-orders/$userId';
+  static String adminResetRetailerPassword(int retailerId) =>
+      '$baseUrl/api/admin/reset-retailer-password/$retailerId';
+  static String adminEmployeeDwrDetails(int userId) =>
+      '$baseUrl/api/admin/employee-dwr-details/$userId';
+  static String adminEmployeeDwrRecord(int dwrId) =>
+      '$baseUrl/api/admin/employee-dwr-record/$dwrId';
+  static String adminEmployeeDwrOrdersStatus(int dwrId) =>
+      '$baseUrl/api/admin/employee-dwr-record/$dwrId/orders-status';
   
   // Customer Management by Admin
   static String get adminCreateCustomer => '$baseUrl/api/admin/create-customer';
@@ -112,6 +124,7 @@ class ApiConfig {
   static String get adminCreateAdminUser => '$baseUrl/api/admin/create-admin-user';
   static String get adminSearchAdminEmployeeUsers => '$baseUrl/api/admin/search-admin-employee-users';
   static String adminGetUserDetails(int userId) => '$baseUrl/api/admin/get-user-details/$userId';
+  static String adminEditUser(int userId) => '$baseUrl/api/admin/edit-user/$userId';
   static String adminUpdateUserStatus(int userId) => '$baseUrl/api/admin/update-user-status/$userId';
   static String adminPromoteEmployeeToAdmin(int userId) => '$baseUrl/api/admin/promote-employee-to-admin/$userId';
   
@@ -123,6 +136,8 @@ class ApiConfig {
   static String get employeePlaceOrder => '$baseUrl/api/employee/place-order';
   static String employeeOrderDetails(int orderId) => '$baseUrl/api/employee/orders/$orderId';
   static String employeeOrderStatus(int orderId) => '$baseUrl/api/employee/orders/$orderId/status';
+  static String get employeeDwrList => '$baseUrl/api/employee/dwr/list';
+  static String employeeDwrRecord(int dwrId) => '$baseUrl/api/employee/dwr/$dwrId';
   
   // Customer Management by Employee
   static String get employeeCreateCustomer => '$baseUrl/api/employee/create-customer';
@@ -145,7 +160,14 @@ class ApiConfig {
   static String get retailersSearch => '$baseUrl/api/retailers/search';
   static String get retailersList => '$baseUrl/api/retailers/list';
   static String retailerDetails(int retailerId) => '$baseUrl/api/retailers/details/$retailerId';
-  static String retailerByPhone(String phone) => '$baseUrl/api/admin/get-retailer-by-phone/$phone';
+  static String adminRetailerDetails(int retailerId) =>
+      '$baseUrl/api/retailers/admin/retailer-details/$retailerId';
+  static String adminRetailerOrders(int retailerId) =>
+      '$baseUrl/api/retailers/admin/retailer-orders/$retailerId';
+  static String retailerByPhone(String phone) =>
+      '$baseUrl/api/admin/get-retailer-by-phone/${Uri.encodeComponent(phone)}';
+  static String employeeRetailerByPhone(String phone) =>
+      '$baseUrl/api/employee/get-retailer-by-phone/${Uri.encodeComponent(phone)}';
   
   // =============================================================================
   // BRAND ENDPOINTS
@@ -191,12 +213,12 @@ class ApiConfig {
   
   // Debug info
   static void printApiInfo() {
-    print('=== API CONFIGURATION ===');
-    print('Environment: ${environmentName.toUpperCase()}');
-    print('Base URL: $baseUrl');
-    print('Timeout: ${timeout.inSeconds} seconds');
-    print('Health Check: $healthCheckUrl');
-    print('========================');
+    debugPrint('=== API CONFIGURATION ===');
+    debugPrint('Environment: ${environmentName.toUpperCase()}');
+    debugPrint('Base URL: $baseUrl');
+    debugPrint('Timeout: ${timeout.inSeconds} seconds');
+    debugPrint('Health Check: $healthCheckUrl');
+    debugPrint('========================');
   }
 }
 

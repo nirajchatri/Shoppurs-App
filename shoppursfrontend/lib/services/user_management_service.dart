@@ -1,6 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart' as http_parser;
+import 'package:path/path.dart' as path;
 import '../config/api_config.dart';
 import '../models/user_management_model.dart';
 import '../services/auth_service.dart';
@@ -80,7 +83,9 @@ class UserManagementService {
       final data = jsonDecode(response.body);
       
       if (response.statusCode == 200 && data['success'] == true) {
-        return UserDetailsResponse.fromJson(data['data']);
+        return UserDetailsResponse.fromJson(
+          Map<String, dynamic>.from(data['data'] as Map),
+        );
       } else {
         throw Exception(data['message'] ?? 'Failed to get user details');
       }
@@ -89,24 +94,33 @@ class UserManagementService {
     }
   }
 
-  /// Search Admin/Employee Users
+  /// List or search Admin/Employee Users (empty query returns full list)
   Future<UserSearchResponse> searchUsers({
-    required String query,
+    String query = '',
     String? userType,
+    String? isActive,
     int page = 1,
     int limit = 10,
   }) async {
     try {
       final headers = await _getAuthHeaders();
       
-      final queryParams = {
-        'query': query,
+      final queryParams = <String, String>{
         'page': page.toString(),
         'limit': limit.toString(),
       };
+
+      final trimmedQuery = query.trim();
+      if (trimmedQuery.isNotEmpty) {
+        queryParams['query'] = trimmedQuery;
+      }
       
       if (userType != null && userType.isNotEmpty) {
         queryParams['userType'] = userType;
+      }
+
+      if (isActive != null && isActive.isNotEmpty) {
+        queryParams['isActive'] = isActive;
       }
       
       final uri = Uri.parse(ApiConfig.adminSearchAdminEmployeeUsers).replace(
@@ -121,12 +135,100 @@ class UserManagementService {
       final data = jsonDecode(response.body);
       
       if (response.statusCode == 200 && data['success'] == true) {
-        return UserSearchResponse.fromJson(data['data']);
+        return UserSearchResponse.fromJson(
+          Map<String, dynamic>.from(data['data'] as Map),
+        );
       } else {
         throw Exception(data['message'] ?? 'Failed to search users');
       }
     } catch (e) {
       throw Exception('Error searching users: $e');
+    }
+  }
+
+  /// Edit admin/employee contact details with optional profile photo
+  Future<UserManagementUser> editUser({
+    required int userId,
+    required String username,
+    required String email,
+    required String mobile,
+    required String city,
+    required String province,
+    required String zip,
+    required String address,
+    File? profilePhoto,
+  }) async {
+    try {
+      final token = await _authService.getToken();
+      if (token == null) {
+        throw Exception('Authentication token not found. Please login again.');
+      }
+
+      final request = http.MultipartRequest(
+        'PUT',
+        Uri.parse(ApiConfig.adminEditUser(userId)),
+      );
+      request.headers['Authorization'] = 'Bearer $token';
+      request.fields.addAll({
+        'username': username.trim(),
+        'email': email.trim(),
+        'mobile': mobile.trim(),
+        'city': city.trim(),
+        'province': province.trim(),
+        'zip': zip.trim(),
+        'address': address.trim(),
+      });
+
+      if (profilePhoto != null) {
+        final extension = path.extension(profilePhoto.path).toLowerCase();
+        final allowedExtensions = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
+        if (!allowedExtensions.contains(extension)) {
+          throw Exception('Only image files (JPG, PNG, GIF, WEBP) are allowed');
+        }
+
+        final fileSize = await profilePhoto.length();
+        const maxSizeInBytes = 5 * 1024 * 1024;
+        if (fileSize > maxSizeInBytes) {
+          throw Exception('Image file size must be less than 5MB');
+        }
+
+        String contentType;
+        switch (extension) {
+          case '.png':
+            contentType = 'image/png';
+            break;
+          case '.gif':
+            contentType = 'image/gif';
+            break;
+          case '.webp':
+            contentType = 'image/webp';
+            break;
+          default:
+            contentType = 'image/jpeg';
+        }
+
+        request.files.add(
+          await http.MultipartFile.fromPath(
+            'profilePhoto',
+            profilePhoto.path,
+            contentType: http_parser.MediaType.parse(contentType),
+          ),
+        );
+      }
+
+      final streamedResponse = await request.send().timeout(ApiConfig.timeout);
+      final response = await http.Response.fromStream(streamedResponse);
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200 && data['success'] == true) {
+        return UserManagementUser.fromJson(
+          Map<String, dynamic>.from(data['data']['user'] as Map),
+        );
+      }
+
+      throw Exception(data['message'] ?? 'Failed to update user');
+    } catch (e) {
+      throw Exception('Error updating user: $e');
     }
   }
 
@@ -301,8 +403,8 @@ class UserManagementService {
     return {
       'color': isActive ? const Color(0xFF4CAF50) : const Color(0xFFF44336),
       'backgroundColor': isActive 
-          ? const Color(0xFF4CAF50).withOpacity(0.1) 
-          : const Color(0xFFF44336).withOpacity(0.1),
+          ? const Color(0xFF4CAF50).withValues(alpha: 0.1) 
+          : const Color(0xFFF44336).withValues(alpha: 0.1),
     };
   }
 

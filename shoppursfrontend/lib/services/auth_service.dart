@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user_model.dart';
-import '../config/api_config.dart';
 import 'http_client.dart';
 import 'notification_service.dart';
 
@@ -123,6 +122,7 @@ class AuthService {
   Future<Map<String, dynamic>> resetPasswordWithPhone(
     String phone, 
     String password, {
+    String? resetToken,
     BuildContext? context,
   }) async {
     try {
@@ -131,6 +131,7 @@ class AuthService {
         body: {
           'phone': phone,
           'password': password,
+          if (resetToken != null) 'resetToken': resetToken,
         },
         context: context,
       );
@@ -263,7 +264,7 @@ class AuthService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.clear();
     await _storage.deleteAll();
-    print('All cached data cleared');
+    debugPrint('All cached data cleared');
   }
 
   // FCM Token Update
@@ -283,14 +284,14 @@ class AuthService {
       );
 
       if (result['success'] == true) {
-        print('✅ FCM token updated successfully: ${result['message']}');
+        debugPrint('✅ FCM token updated successfully: ${result['message']}');
         return result;
       } else {
-        print('❌ Failed to update FCM token: ${result['message']}');
+        debugPrint('❌ Failed to update FCM token: ${result['message']}');
         return result;
       }
     } catch (e) {
-      print('❌ Error updating FCM token: $e');
+      debugPrint('❌ Error updating FCM token: $e');
       return {
         'success': false,
         'message': 'Failed to update FCM token: $e',
@@ -313,13 +314,13 @@ class AuthService {
     try {
       final fcmToken = NotificationService.fcmToken;
       if (fcmToken != null && fcmToken.isNotEmpty) {
-        print('🔥 Updating FCM token after login: ${fcmToken.substring(0, 20)}...');
+        debugPrint('🔥 Updating FCM token after login: ${fcmToken.substring(0, 20)}...');
         await updateFcmToken(fcmToken);
       } else {
-        print('🔥 No FCM token available to update');
+        debugPrint('🔥 No FCM token available to update');
       }
     } catch (e) {
-      print('🔥 Error updating FCM token after login: $e');
+      debugPrint('🔥 Error updating FCM token after login: $e');
       // Don't throw error as this shouldn't fail the login process
     }
   }

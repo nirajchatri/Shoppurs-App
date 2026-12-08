@@ -2,6 +2,9 @@ const { pool: db } = require('../config/database');
 const bcrypt = require('bcryptjs');
 const path = require('path');
 const QRCode = require('qrcode');
+const { todayLocalDate, publicMediaUrl, decrementProductStock, restoreProductStock, cartLineTotal, sumOrderItemTotals, attachOrderItemTotals, orderUnitValueSql, omitPassword, auditActor } = require('../utils/helpers');
+const { ensureInvoicePdf } = require('../utils/invoiceGenerator');
+const { markLeadsConvertedByMobile } = require('../utils/leadCleanup');
 
 // Create directory function
 function createDirectory(dirPath) {
@@ -16,6 +19,7 @@ const fetchOrders = async (req, res) => {
   try {
     const { status, page = 1, limit = 10 } = req.query;
     const offset = (page - 1) * limit;
+    const employeeUserId = String(req.user.USER_ID);
 
     let query = `
       SELECT 
@@ -36,13 +40,17 @@ const fetchOrders = async (req, res) => {
         co.UPDATED_DATE,
         co.CO_CUST_NAME as CUSTOMER_NAME,
         co.CO_CUST_MOBILE as CUSTOMER_MOBILE,
-        u.EMAIL as CUSTOMER_EMAIL
+        u.EMAIL as CUSTOMER_EMAIL,
+        r.RET_ID,
+        r.RET_SHOP_NAME,
+        r.RET_PHOTO
       FROM cust_order co
       LEFT JOIN user_info u ON co.CO_CUST_MOBILE = u.MOBILE
-      WHERE 1=1
+      LEFT JOIN retailer_info r ON r.RET_MOBILE_NO = co.CO_CUST_MOBILE AND r.RET_DEL_STATUS = 'active'
+      WHERE co.CREATED_BY = ?
     `;
     
-    const queryParams = [];
+    const queryParams = [employeeUserId];
 
     // Add status filter if provided
     if (status) {
@@ -55,17 +63,25 @@ const fetchOrders = async (req, res) => {
     queryParams.push(parseInt(limit), offset);
 
     // Get total count for pagination
-    const [countResult] = await db.promise().query(
-      `SELECT COUNT(*) as total FROM cust_order co WHERE 1=1 ${status ? 'AND co.CO_STATUS = ?' : ''}`,
-      status ? [status] : []
-    );
+    const countParams = [employeeUserId];
+    let countSql = `SELECT COUNT(*) as total FROM cust_order co WHERE co.CREATED_BY = ?`;
+    if (status) {
+      countSql += ` AND co.CO_STATUS = ?`;
+      countParams.push(status);
+    }
+    const [countResult] = await db.promise().query(countSql, countParams);
 
     const [orders] = await db.promise().query(query, queryParams);
+    const ordersWithTotals = await attachOrderItemTotals(orders);
+    const mappedOrders = ordersWithTotals.map((order) => ({
+      ...order,
+      RET_PHOTO: publicMediaUrl(order.RET_PHOTO, 'retailers/profiles') || order.RET_PHOTO,
+    }));
 
     res.json({
       success: true,
       data: {
-        orders,
+        orders: mappedOrders,
         pagination: {
           total: countResult[0].total,
           page: parseInt(page),
@@ -89,6 +105,7 @@ const searchOrders = async (req, res) => {
   try {
     const { query, page = 1, limit = 10 } = req.query;
     const offset = (page - 1) * limit;
+    const employeeUserId = String(req.user.USER_ID);
 
     if (!query) {
       return res.status(400).json({
@@ -116,10 +133,15 @@ const searchOrders = async (req, res) => {
         co.UPDATED_DATE,
         co.CO_CUST_NAME as CUSTOMER_NAME,
         co.CO_CUST_MOBILE as CUSTOMER_MOBILE,
-        u.EMAIL as CUSTOMER_EMAIL
+        u.EMAIL as CUSTOMER_EMAIL,
+        r.RET_ID,
+        r.RET_SHOP_NAME,
+        r.RET_PHOTO
       FROM cust_order co
       LEFT JOIN user_info u ON co.CO_CUST_MOBILE = u.MOBILE
-      WHERE co.CO_NO LIKE ? OR co.CO_CUST_MOBILE LIKE ?
+      LEFT JOIN retailer_info r ON r.RET_MOBILE_NO = co.CO_CUST_MOBILE AND r.RET_DEL_STATUS = 'active'
+      WHERE co.CREATED_BY = ?
+        AND (co.CO_NO LIKE ? OR co.CO_CUST_MOBILE LIKE ? OR co.CO_CUST_NAME LIKE ?)
       ORDER BY 
         CASE 
           WHEN co.CO_NO = ? THEN 1
@@ -136,24 +158,30 @@ const searchOrders = async (req, res) => {
     const [countResult] = await db.promise().query(
       `SELECT COUNT(*) as total 
        FROM cust_order co 
-       WHERE co.CO_NO LIKE ? OR co.CO_CUST_MOBILE LIKE ?`,
-      [`%${query}%`, `%${query}%`]
+       WHERE co.CREATED_BY = ?
+         AND (co.CO_NO LIKE ? OR co.CO_CUST_MOBILE LIKE ? OR co.CO_CUST_NAME LIKE ?)`,
+      [employeeUserId, `%${query}%`, `%${query}%`, `%${query}%`]
     );
 
     const [orders] = await db.promise().query(
       searchQuery,
       [
-        `%${query}%`, `%${query}%`,
+        employeeUserId,
+        `%${query}%`, `%${query}%`, `%${query}%`,
         query, query,
         `%${query}%`, `%${query}%`,
         parseInt(limit), offset
       ]
     );
 
+    const ordersWithTotals = await attachOrderItemTotals(orders);
     res.json({
       success: true,
       data: {
-        orders,
+        orders: ordersWithTotals.map((order) => ({
+          ...order,
+          RET_PHOTO: publicMediaUrl(order.RET_PHOTO, 'retailers/profiles') || order.RET_PHOTO,
+        })),
         pagination: {
           total: countResult[0].total,
           page: parseInt(page),
@@ -176,6 +204,8 @@ const searchOrders = async (req, res) => {
 const getOrderDetails = async (req, res) => {
   try {
     const { orderId } = req.params;
+    const employeeUserId = String(req.user.USER_ID);
+    const isEmployeeOnly = String(req.user.USER_TYPE || '').toLowerCase() === 'employee';
 
     const [orders] = await db.promise().query(
       `SELECT 
@@ -191,16 +221,25 @@ const getOrderDetails = async (req, res) => {
         co.CO_PINCODE as DELIVERY_PINCODE,
         co.CO_PAYMENT_MODE as PAYMENT_METHOD,
         co.CO_DELIVERY_NOTE as ORDER_NOTES,
-        co.CO_IMAGE as PAYMENT_IMAGE,
+        COALESCE(NULLIF(co.PAYMENT_IMAGE, ''), co.CO_IMAGE) as PAYMENT_IMAGE,
+        co.INVOICE_URL,
         co.CREATED_DATE,
         co.UPDATED_DATE,
+        co.CREATED_BY,
         co.CO_CUST_NAME as CUSTOMER_NAME,
         co.CO_CUST_MOBILE as CUSTOMER_MOBILE,
-        u.EMAIL as CUSTOMER_EMAIL
+        u.EMAIL as CUSTOMER_EMAIL,
+        emp.USER_ID as EMPLOYEE_ID,
+        emp.USERNAME as EMPLOYEE_NAME,
+        emp.PHOTO as EMPLOYEE_PHOTO,
+        emp.USER_TYPE as EMPLOYEE_TYPE,
+        emp.MOBILE as EMPLOYEE_MOBILE
       FROM cust_order co
       LEFT JOIN user_info u ON co.CO_CUST_MOBILE = u.MOBILE
-      WHERE co.CO_ID = ?`,
-      [orderId]
+      LEFT JOIN user_info emp ON emp.USER_ID = CAST(co.CREATED_BY AS UNSIGNED)
+      WHERE co.CO_ID = ?
+        ${isEmployeeOnly ? 'AND co.CREATED_BY = ?' : ''}`,
+      isEmployeeOnly ? [orderId, employeeUserId] : [orderId]
     );
 
     if (orders.length === 0) {
@@ -214,7 +253,7 @@ const getOrderDetails = async (req, res) => {
     const [orderItems] = await db.promise().query(
       `SELECT cod.COD_ID as ORDER_ITEM_ID, cod.COD_CO_ID as ORDER_ID,
               cod.PROD_ID, cod.COD_QTY as QUANTITY, cod.PROD_SP as UNIT_PRICE,
-              (cod.COD_QTY * cod.PROD_SP) as TOTAL_PRICE,
+              ${orderUnitValueSql('cod')} as PU_PROD_UNIT_VALUE,
               cod.PROD_NAME, cod.PROD_CODE, cod.PROD_MRP as PROD_MRP,
               cod.PROD_SP, cod.PROD_IMAGE_1, cod.PROD_IMAGE_2, cod.PROD_IMAGE_3,
               cod.PROD_UNIT as PU_PROD_UNIT, 
@@ -227,12 +266,71 @@ const getOrderDetails = async (req, res) => {
        WHERE cod.COD_CO_ID = ?`,
       [orderId]
     );
+    orderItems.forEach((item) => {
+      item.TOTAL_PRICE = cartLineTotal(item.UNIT_PRICE, item.QUANTITY, item.PU_PROD_UNIT_VALUE);
+      item.PROD_IMAGE_1 = publicMediaUrl(item.PROD_IMAGE_1, 'products') || item.PROD_IMAGE_1;
+    });
+
+    let invoiceUrl = orders[0].INVOICE_URL;
+    try {
+      invoiceUrl = await ensureInvoicePdf(orderId) || invoiceUrl;
+    } catch (invoiceError) {
+      console.error('Ensure invoice error:', invoiceError);
+    }
+
+    const [retailerInfo] = await db.promise().query(
+      `SELECT 
+        RET_ID, RET_CODE, RET_TYPE, RET_NAME, RET_SHOP_NAME, RET_MOBILE_NO,
+        RET_ADDRESS, RET_PIN_CODE, RET_EMAIL_ID, RET_PHOTO, RET_COUNTRY,
+        RET_STATE, RET_CITY, RET_GST_NO, RET_LAT, RET_LONG, RET_DEL_STATUS,
+        SHOP_OPEN_STATUS, BARCODE_URL
+       FROM retailer_info
+       WHERE RET_MOBILE_NO = ? AND RET_DEL_STATUS = 'active'
+       LIMIT 1`,
+      [orders[0].CUSTOMER_MOBILE]
+    );
+
+    const orderRow = orders[0];
+    const employeeType = String(orderRow.EMPLOYEE_TYPE || '').toLowerCase();
+    const employeeInfo =
+      orderRow.EMPLOYEE_ID && (employeeType === 'employee' || employeeType === 'admin')
+        ? {
+            USER_ID: orderRow.EMPLOYEE_ID,
+            USERNAME: orderRow.EMPLOYEE_NAME,
+            PHOTO: publicMediaUrl(orderRow.EMPLOYEE_PHOTO, 'users/profiles') || orderRow.EMPLOYEE_PHOTO,
+            USER_TYPE: orderRow.EMPLOYEE_TYPE,
+            MOBILE: orderRow.EMPLOYEE_MOBILE,
+          }
+        : null;
+
+    const retailer = retailerInfo[0]
+      ? {
+          ...retailerInfo[0],
+          RET_PHOTO:
+            publicMediaUrl(retailerInfo[0].RET_PHOTO, 'retailers/profiles') ||
+            retailerInfo[0].RET_PHOTO,
+        }
+      : null;
+
+    const {
+      EMPLOYEE_ID,
+      EMPLOYEE_NAME,
+      EMPLOYEE_PHOTO,
+      EMPLOYEE_TYPE,
+      EMPLOYEE_MOBILE,
+      ...orderFields
+    } = orderRow;
 
     res.json({
       success: true,
       data: {
-        ...orders[0],
-        items: orderItems
+        ...orderFields,
+        ORDER_TOTAL: sumOrderItemTotals(orderItems),
+        INVOICE_URL: publicMediaUrl(invoiceUrl, 'invoice') || invoiceUrl,
+        items: orderItems,
+        ORDER_ITEMS: orderItems,
+        RETAILER_INFO: retailer,
+        EMPLOYEE_INFO: employeeInfo,
       }
     });
   } catch (error) {
@@ -270,7 +368,7 @@ const updateOrderStatus = async (req, res) => {
 
     // First check if order exists
     const [orders] = await db.promise().query(
-      'SELECT CO_ID, CO_STATUS, CO_IMAGE FROM cust_order WHERE CO_ID = ?',
+      'SELECT CO_ID, CO_STATUS, CO_IMAGE, CREATED_DATE FROM cust_order WHERE CO_ID = ?',
       [orderId]
     );
 
@@ -316,119 +414,14 @@ const updateOrderStatus = async (req, res) => {
     // Add orderId for WHERE clause
     updateValues.push(orderId);
 
-    // Update order status, payment image, delivery person, and coordinates
-    await db.promise().query(
-      `UPDATE cust_order 
-       SET ${updateFields.join(', ')}
-       WHERE CO_ID = ?`,
-      updateValues
-    );
-
-    // If status is delivered, generate invoice PDF and QR code, and insert into invoice_master and invoice_detail
+    // If status is delivered, generate invoice first so a failed invoice cannot leave a delivered order.
     if (status.toLowerCase() === 'delivered') {
+      await ensureInvoicePdf(orderId, { required: true });
       const [orderDetails] = await db.promise().query(
-        `SELECT co.CO_ID as ORDER_ID, co.CO_NO as ORDER_NUMBER, co.CO_CUST_CODE as USER_ID,
-                co.CO_TOTAL_AMT as ORDER_TOTAL, co.CO_STATUS as ORDER_STATUS,
-                co.CO_DELIVERY_ADDRESS as DELIVERY_ADDRESS, co.CO_DELIVERY_CITY as DELIVERY_CITY,
-                co.CO_DELIVERY_STATE as DELIVERY_STATE, co.CO_DELIVERY_COUNTRY as DELIVERY_COUNTRY,
-                co.CO_PINCODE as DELIVERY_PINCODE, co.CO_PAYMENT_MODE as PAYMENT_METHOD,
-                co.CO_DELIVERY_NOTE as ORDER_NOTES, co.CO_IMAGE as PAYMENT_IMAGE,
-                co.CO_CUST_NAME as USERNAME, co.CO_CUST_MOBILE as MOBILE,
-                u.EMAIL, u.ADDRESS as USER_ADDRESS, u.CITY, u.PROVINCE, u.ZIP
-         FROM cust_order co
-         LEFT JOIN user_info u ON co.CO_CUST_MOBILE = u.MOBILE
-         WHERE co.CO_ID = ?`,
+        'SELECT CO_NO as ORDER_NUMBER FROM cust_order WHERE CO_ID = ?',
         [orderId]
       );
       const order = orderDetails[0];
-      const [orderItems] = await db.promise().query(
-        `SELECT cod.COD_ID as ORDER_ITEM_ID, cod.COD_CO_ID as ORDER_ID,
-                cod.PROD_ID, cod.COD_QTY as QUANTITY, cod.PROD_SP as UNIT_PRICE,
-                (cod.COD_QTY * cod.PROD_SP) as TOTAL_PRICE,
-                cod.PROD_NAME, cod.PROD_CODE, cod.PROD_MRP as PROD_MRP,
-                cod.PROD_SP, cod.PROD_IMAGE_1, cod.PROD_IMAGE_2, cod.PROD_IMAGE_3,
-                cod.PROD_UNIT as PU_PROD_UNIT, 
-                COALESCE(p.PROD_HSN_CODE, cod.PROD_BARCODE, '') as PROD_HSN_CODE,
-                COALESCE(cod.PROD_CGST, p.PROD_CGST, 0) as PROD_CGST,
-                COALESCE(cod.PROD_SGST, p.PROD_SGST, 0) as PROD_SGST,
-                COALESCE(cod.PROD_IGST, p.PROD_IGST, 0) as PROD_IGST
-         FROM cust_order_details cod
-         LEFT JOIN product_master p ON cod.PROD_ID = p.PROD_ID
-         WHERE cod.COD_CO_ID = ?`,
-        [orderId]
-      );
-      // Generate invoice number (e.g., INV + orderId)
-      const invoiceNumber = `INV${orderId}`;
-      
-      // Calculate tax totals from order items
-      let totalCGST = 0;
-      let totalSGST = 0;
-      let totalIGST = 0;
-      let totalTaxableValue = 0;
-
-      orderItems.forEach(item => {
-        const itemTaxableValue = parseFloat(item.PROD_SP || 0) * parseInt(item.QUANTITY || 0);
-        const cgstRate = parseFloat(item.PROD_CGST || 0);
-        const sgstRate = parseFloat(item.PROD_SGST || 0);
-        const igstRate = parseFloat(item.PROD_IGST || 0);
-        
-        totalTaxableValue += itemTaxableValue;
-        totalCGST += (itemTaxableValue * cgstRate) / 100;
-        totalSGST += (itemTaxableValue * sgstRate) / 100;
-        totalIGST += (itemTaxableValue * igstRate) / 100;
-      });
-
-      const totalTaxAmount = totalCGST + totalSGST + totalIGST;
-      
-      // Generate PDF and QR code
-      const invoicePath = await require('../utils/invoiceGenerator').generateInvoicePDF({ order, orderItems, invoiceNumber });
-      // Insert into invoice_master
-      const [invoiceResult] = await db.promise().query(
-        `INSERT INTO invoice_master (
-          INVM_NO, INVM_TRANS_ID, INVM_DATE, INVM_CUST_ID, INVM_CUST_NAME, INVM_CUST_ADDRESS, INVM_CUST_MOBILE, INVM_CUST_GST,
-          INVM_TOT_CGST, INVM_TOT_SGST, INVM_TOT_IGST, INVM_TOT_DISCOUNT_AMOUNT, INVM_TOT_TAX_AMOUNT, INVM_TOT_AMOUNT, INVM_TOT_NET_PAYABLE,
-          INVM_STATUS, INVM_PAYMENT_MODE, CREATED_BY, UPDATED_BY, CREATED_DATE, UPDATED_DATE
-        ) VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
-        [
-          invoiceNumber,
-          `TR${orderId}`,
-          order.USER_ID,
-          order.USERNAME,
-          order.USER_ADDRESS || order.DELIVERY_ADDRESS,
-          order.MOBILE,
-          '', // INVM_CUST_GST
-          totalCGST.toFixed(2), // INVM_TOT_CGST
-          totalSGST.toFixed(2), // INVM_TOT_SGST
-          totalIGST.toFixed(2), // INVM_TOT_IGST
-          0, // INVM_TOT_DISCOUNT_AMOUNT
-          totalTaxAmount.toFixed(2), // INVM_TOT_TAX_AMOUNT
-          order.ORDER_TOTAL,
-          order.ORDER_TOTAL,
-          'active',
-          'cod',
-          req.user.USERNAME || 'system',
-          req.user.USERNAME || 'system'
-        ]
-      );
-      const invoiceId = invoiceResult.insertId;
-      // Insert into invoice_detail for each item
-      for (const item of orderItems) {
-        const itemTaxableValue = parseFloat(item.PROD_SP || 0) * parseInt(item.QUANTITY || 0);
-        const cgstAmount = (itemTaxableValue * parseFloat(item.PROD_CGST || 0)) / 100;
-        const sgstAmount = (itemTaxableValue * parseFloat(item.PROD_SGST || 0)) / 100;
-        const igstAmount = (itemTaxableValue * parseFloat(item.PROD_IGST || 0)) / 100;
-        
-        await db.promise().query(
-          `INSERT INTO invoice_detail (INVD_INVM_ID, INVD_PROD_ID, INVD_PROD_CODE, INVD_PROD_NAME, INVD_PROD_UNIT, INVD_QTY, INVD_HSN_CODE, INVD_MRP, INVD_SP, INVD_DISCOUNT_PERCENTAGE, INVD_DISCOUNT_AMOUNT, INVD_CGST, INVD_SGST, INVD_IGST, INVD_PROD_IMAGE_1, INVD_PROD_IMAGE_2, INVD_PROD_IMAGE_3, INVD_TAMOUNT, INVD_PROD_STATUS, CREATED_BY, UPDATED_BY, CREATED_DATE, UPDATED_DATE)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, 'A', ?, ?, NOW(), NOW())`,
-          [invoiceId, item.PROD_ID, item.PROD_CODE, item.PROD_NAME, item.PU_PROD_UNIT, item.QUANTITY, item.PROD_HSN_CODE, item.PROD_MRP, item.PROD_SP, cgstAmount.toFixed(2), sgstAmount.toFixed(2), igstAmount.toFixed(2), item.PROD_IMAGE_1, item.PROD_IMAGE_2, item.PROD_IMAGE_3, item.TOTAL_PRICE, req.user.USERNAME || 'system', req.user.USERNAME || 'system']
-        );
-      }
-      // Update the cust_order table with the invoice URL
-      await db.promise().query(
-        'UPDATE cust_order SET INVOICE_URL = ? WHERE CO_ID = ?',
-        [`/uploads/invoice/${invoiceNumber}.pdf`, orderId]
-      );
 
       // Update payment status in cust_payment table
       await db.promise().query(
@@ -436,6 +429,17 @@ const updateOrderStatus = async (req, res) => {
         ['done', order.ORDER_NUMBER]
       );
     }
+
+    if (String(status).toLowerCase() === 'cancelled' && currentStatus !== 'cancelled' && currentStatus !== 'delivered') {
+      await restoreProductStock(db.promise(), orderId, orders[0].CREATED_DATE);
+    }
+
+    await db.promise().query(
+      `UPDATE cust_order 
+       SET ${updateFields.join(', ')}
+       WHERE CO_ID = ?`,
+      updateValues
+    );
 
     res.json({
       success: true,
@@ -549,11 +553,11 @@ const placeOrderForCustomer = async (req, res) => {
 
     // Calculate order total
     const orderTotal = cartItems.reduce((total, item) => {
-      return total + (item.PU_PROD_RATE * item.QUANTITY);
+      return total + cartLineTotal(item.PU_PROD_RATE, item.QUANTITY, item.PU_PROD_UNIT_VALUE);
     }, 0);
 
-    // Generate order number
-    const orderNumber = 'EMP-ORD-' + Date.now();
+    // Same order number format as customer orders; employee is tracked via CREATED_BY
+    const orderNumber = 'ORD' + Date.now();
 
     // Get retailer and customer details
     const [retailerDetails] = await connection.query(`
@@ -563,7 +567,7 @@ const placeOrderForCustomer = async (req, res) => {
 
     const retailerInfo = retailerDetails.length > 0 ? retailerDetails[0] : null;
     const totalQuantity = cartItems.reduce((total, item) => total + item.QUANTITY, 0);
-    const transactionId = 'EMP-TXN-' + Date.now();
+    const transactionId = 'TXN' + Date.now();
 
     // Create order in cust_order table
     const [orderResult] = await connection.query(`
@@ -594,20 +598,23 @@ const placeOrderForCustomer = async (req, res) => {
           COD_CO_ID, COD_QTY, PROD_NAME, PROD_BARCODE, PROD_DESC, 
           PROD_MRP, PROD_SP, PROD_CGST, PROD_IGST, PROD_SGST,
           PROD_IMAGE_1, PROD_IMAGE_2, PROD_IMAGE_3, PROD_CODE, 
-          PROD_ID, PROD_UNIT, IS_BARCODE_AVAILABLE
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          PROD_ID, PROD_UNIT, PROD_UNIT_VALUE, IS_BARCODE_AVAILABLE
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `, [
         orderId, item.QUANTITY, item.PROD_NAME || '', '', // Empty barcode - PROD_BARCODE field doesn't exist in product table
         item.PROD_DESC || '', item.PROD_MRP || 0, item.PU_PROD_RATE,
         item.PROD_CGST || 0, item.PROD_IGST || 0, item.PROD_SGST || 0, // Use actual GST values from product
         item.PROD_IMAGE_1 || '', item.PROD_IMAGE_2 || '', item.PROD_IMAGE_3 || '',
         item.PROD_CODE || '', item.PROD_ID, item.PU_PROD_UNIT,
+        item.PU_PROD_UNIT_VALUE || 1,
         item.IS_BARCODE_AVAILABLE || 0 // Use actual IS_BARCODE_AVAILABLE from product
       ]);
     }
 
+    await decrementProductStock(connection, cartItems);
+
     // Get today's DWR_ID for the employee to link with cdwr_detail
-    const today = new Date().toISOString().split('T')[0];
+    const today = todayLocalDate();
     const [dwrData] = await connection.query(`
       SELECT DWR_ID FROM dwr_detail 
       WHERE DWR_EMP_ID = ? AND DATE(DWR_DATE) = ? AND DEL_STATUS = 0
@@ -655,41 +662,53 @@ const placeOrderForCustomer = async (req, res) => {
       [orderId]
     );
     const order = orderDetails[0];
-    const [orderItems] = await connection.query(
-      `SELECT cod.COD_ID as ORDER_ITEM_ID, cod.COD_CO_ID as ORDER_ID,
-              cod.PROD_ID, cod.COD_QTY as QUANTITY, cod.PROD_SP as UNIT_PRICE,
-              (cod.COD_QTY * cod.PROD_SP) as TOTAL_PRICE,
-              cod.PROD_NAME, cod.PROD_CODE, cod.PROD_MRP as PROD_MRP,
-              cod.PROD_SP, cod.PROD_IMAGE_1, cod.PROD_IMAGE_2, cod.PROD_IMAGE_3,
-              cod.PROD_UNIT as PU_PROD_UNIT, 
-              COALESCE(p.PROD_HSN_CODE, cod.PROD_BARCODE, '') as PROD_HSN_CODE,
-              COALESCE(cod.PROD_CGST, p.PROD_CGST, 0) as PROD_CGST,
-              COALESCE(cod.PROD_SGST, p.PROD_SGST, 0) as PROD_SGST,
-              COALESCE(cod.PROD_IGST, p.PROD_IGST, 0) as PROD_IGST
-       FROM cust_order_details cod
-       LEFT JOIN product_master p ON cod.PROD_ID = p.PROD_ID
-       WHERE cod.COD_CO_ID = ?`,
-      [orderId]
-    );
+    order.ORDER_TOTAL = orderTotal;
+
+    // Use the same cart unit values that created the order so invoice totals stay consistent
+    const orderItems = cartItems.map((item) => {
+      const unitValue = Number(item.PU_PROD_UNIT_VALUE) || 1;
+      const lineTotal = cartLineTotal(item.PU_PROD_RATE, item.QUANTITY, unitValue);
+      return {
+        PROD_ID: item.PROD_ID,
+        QUANTITY: item.QUANTITY,
+        UNIT_PRICE: item.PU_PROD_RATE,
+        PU_PROD_UNIT_VALUE: unitValue,
+        PROD_NAME: item.PROD_NAME,
+        PROD_CODE: item.PROD_CODE,
+        PROD_MRP: item.PROD_MRP,
+        PROD_SP: item.PU_PROD_RATE,
+        PROD_IMAGE_1: item.PROD_IMAGE_1,
+        PROD_IMAGE_2: item.PROD_IMAGE_2,
+        PROD_IMAGE_3: item.PROD_IMAGE_3,
+        PU_PROD_UNIT: item.PU_PROD_UNIT,
+        PROD_HSN_CODE: item.PROD_HSN_CODE || item.PROD_BARCODE || '',
+        PROD_CGST: item.PROD_CGST || 0,
+        PROD_SGST: item.PROD_SGST || 0,
+        PROD_IGST: item.PROD_IGST || 0,
+        TOTAL_PRICE: lineTotal,
+      };
+    });
     // Generate invoice number
     const invoiceNumber = `INV${orderId}`;
     
-    // Calculate tax totals from order items
+    // Calculate tax totals from order items (selling price is tax-inclusive)
     let totalCGST = 0;
     let totalSGST = 0;
     let totalIGST = 0;
     let totalTaxableValue = 0;
 
     orderItems.forEach(item => {
-      const itemTaxableValue = parseFloat(item.PROD_SP || 0) * parseInt(item.QUANTITY || 0);
+      const inclusive = Number(item.TOTAL_PRICE) || 0;
       const cgstRate = parseFloat(item.PROD_CGST || 0);
       const sgstRate = parseFloat(item.PROD_SGST || 0);
-      const igstRate = parseFloat(item.PROD_IGST || 0);
+      const igstRate = parseFloat(item.PROD_IGST || 0) || (cgstRate + sgstRate);
+      const taxRate = cgstRate + sgstRate > 0 ? (cgstRate + sgstRate) : igstRate;
+      const taxable = taxRate > 0 ? inclusive / (1 + taxRate / 100) : inclusive;
       
-      totalTaxableValue += itemTaxableValue;
-      totalCGST += (itemTaxableValue * cgstRate) / 100;
-      totalSGST += (itemTaxableValue * sgstRate) / 100;
-      totalIGST += (itemTaxableValue * igstRate) / 100;
+      totalTaxableValue += taxable;
+      totalCGST += taxable * cgstRate / 100;
+      totalSGST += taxable * sgstRate / 100;
+      totalIGST += (cgstRate + sgstRate > 0 ? 0 : taxable * igstRate / 100);
     });
 
     const totalTaxAmount = totalCGST + totalSGST + totalIGST;
@@ -727,15 +746,20 @@ const placeOrderForCustomer = async (req, res) => {
     const invoiceId = invoiceResult.insertId;
     // Insert into invoice_detail for each item
     for (const item of orderItems) {
-      const itemTaxableValue = parseFloat(item.PROD_SP || 0) * parseInt(item.QUANTITY || 0);
-      const cgstAmount = (itemTaxableValue * parseFloat(item.PROD_CGST || 0)) / 100;
-      const sgstAmount = (itemTaxableValue * parseFloat(item.PROD_SGST || 0)) / 100;
-      const igstAmount = (itemTaxableValue * parseFloat(item.PROD_IGST || 0)) / 100;
+      const inclusive = Number(item.TOTAL_PRICE) || 0;
+      const cgstRate = parseFloat(item.PROD_CGST || 0);
+      const sgstRate = parseFloat(item.PROD_SGST || 0);
+      const igstRate = parseFloat(item.PROD_IGST || 0) || (cgstRate + sgstRate);
+      const taxRate = cgstRate + sgstRate > 0 ? (cgstRate + sgstRate) : igstRate;
+      const taxable = taxRate > 0 ? inclusive / (1 + taxRate / 100) : inclusive;
+      const cgstAmount = taxable * cgstRate / 100;
+      const sgstAmount = taxable * sgstRate / 100;
+      const igstAmount = cgstRate + sgstRate > 0 ? 0 : taxable * igstRate / 100;
       
       await connection.query(
         `INSERT INTO invoice_detail (INVD_INVM_ID, INVD_PROD_ID, INVD_PROD_CODE, INVD_PROD_NAME, INVD_PROD_UNIT, INVD_QTY, INVD_HSN_CODE, INVD_MRP, INVD_SP, INVD_DISCOUNT_PERCENTAGE, INVD_DISCOUNT_AMOUNT, INVD_CGST, INVD_SGST, INVD_IGST, INVD_PROD_IMAGE_1, INVD_PROD_IMAGE_2, INVD_PROD_IMAGE_3, INVD_TAMOUNT, INVD_PROD_STATUS, CREATED_BY, UPDATED_BY, CREATED_DATE, UPDATED_DATE)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, 'A', ?, ?, NOW(), NOW())`,
-        [invoiceId, item.PROD_ID, item.PROD_CODE, item.PROD_NAME, item.PU_PROD_UNIT, item.QUANTITY, item.PROD_HSN_CODE, item.PROD_MRP, item.PROD_SP, cgstAmount.toFixed(2), sgstAmount.toFixed(2), igstAmount.toFixed(2), item.PROD_IMAGE_1, item.PROD_IMAGE_2, item.PROD_IMAGE_3, item.TOTAL_PRICE, req.user.USERNAME || 'system', req.user.USERNAME || 'system']
+        [invoiceId, item.PROD_ID, item.PROD_CODE, item.PROD_NAME, item.PU_PROD_UNIT, item.QUANTITY, item.PROD_HSN_CODE, item.PROD_MRP, item.PROD_SP, cgstAmount.toFixed(2), sgstAmount.toFixed(2), igstAmount.toFixed(2), item.PROD_IMAGE_1, item.PROD_IMAGE_2, item.PROD_IMAGE_3, inclusive, req.user.USERNAME || 'system', req.user.USERNAME || 'system']
       );
     }
          // Create payment record in cust_payment table
@@ -804,9 +828,9 @@ const placeOrderForCustomer = async (req, res) => {
   } catch (error) {
     await connection.rollback();
     console.error('Place order for retailer/customer error:', error);
-    res.status(500).json({
+    res.status(error.statusCode || 500).json({
       success: false,
-      message: 'Error placing order for retailer/customer',
+      message: error.statusCode === 400 ? error.message : 'Error placing order for retailer/customer',
       error: error.message
     });
   } finally {
@@ -837,6 +861,9 @@ const getRetailerList = async (req, res) => {
        LIMIT ? OFFSET ?`,
       [...params, parseInt(limit), offset]
     );
+    retailers.forEach((retailer) => {
+      retailer.RET_PHOTO = publicMediaUrl(retailer.RET_PHOTO, 'retailers/profiles') || retailer.RET_PHOTO;
+    });
 
     const [countResult] = await db.promise().query(
       `SELECT COUNT(*) as total FROM retailer_info ${whereClause}`,
@@ -851,7 +878,8 @@ const getRetailerList = async (req, res) => {
           currentPage: parseInt(page),
           totalPages: Math.ceil(countResult[0].total / limit),
           totalRetailers: countResult[0].total,
-          limit: parseInt(limit)
+          limit: parseInt(limit),
+          hasNextPage: parseInt(page) < Math.ceil(countResult[0].total / limit)
         }
       }
     });
@@ -1019,10 +1047,16 @@ const editRetailer = async (req, res) => {
       updateValues.push(RET_EMAIL_ID);
     }
     
-    // Handle profile image upload
+    // Handle shop photo upload (RET_PHOTO)
     if (req.uploadedFile) {
       updateFields.push('RET_PHOTO = ?');
       updateValues.push(req.uploadedFile.filename);
+    }
+
+    // Handle retail owner photo upload
+    if (req.uploadedOwnerFile) {
+      updateFields.push('RET_OWNER_PHOTO = ?');
+      updateValues.push(req.uploadedOwnerFile.filename);
     }
     
     if (RET_COUNTRY !== undefined) {
@@ -1104,7 +1138,7 @@ const editRetailer = async (req, res) => {
     // Add photo URL if photo exists
     const retailerData = updatedRetailer[0];
     if (retailerData.RET_PHOTO) {
-      retailerData.RET_PHOTO_URL = `http://localhost:3000/uploads/retailers/profiles/${retailerData.RET_PHOTO}`;
+      retailerData.RET_PHOTO_URL = publicMediaUrl(retailerData.RET_PHOTO, 'retailers/profiles');
     }
 
     res.json({
@@ -1113,7 +1147,7 @@ const editRetailer = async (req, res) => {
       data: retailerData,
       uploadedFile: req.uploadedFile ? {
         filename: req.uploadedFile.filename,
-        url: `http://localhost:3000/uploads/retailers/profiles/${req.uploadedFile.filename}`
+        url: publicMediaUrl(req.uploadedFile.filename, 'retailers/profiles')
       } : null,
       updated_by: req.user.USERNAME,
       updated_fields: updateFields.length - 2 // Exclude UPDATED_DATE and UPDATED_BY from count
@@ -1179,7 +1213,7 @@ const getRetailerByPhone = async (req, res) => {
     // Add photo URL if photo exists
     const retailerData = retailer[0];
     if (retailerData.RET_PHOTO) {
-      retailerData.RET_PHOTO_URL = `http://localhost:3000/uploads/retailers/profiles/${retailerData.RET_PHOTO}`;
+      retailerData.RET_PHOTO_URL = publicMediaUrl(retailerData.RET_PHOTO, 'retailers/profiles');
     }
 
     res.json({
@@ -1319,7 +1353,7 @@ const getTodayDwr = async (req, res) => {
     const employeeId = req.user.USER_ID; // Get from JWT token
     
     // Get today's date in YYYY-MM-DD format
-    const today = new Date().toISOString().split('T')[0];
+    const today = todayLocalDate();
     
     // Fetch today's DWR for the employee
     const [dwrData] = await db.promise().query(`
@@ -1351,7 +1385,8 @@ const getTodayDwr = async (req, res) => {
       message: 'Today\'s DWR details fetched successfully',
       data: dwr,
       has_started_day: true,
-      has_ended_day: dwr.DWR_STATUS === 'approved',
+      has_ended_day: ['pending', 'approved', 'rejected'].includes(String(dwr.DWR_STATUS || '').toLowerCase())
+        || (dwr.DWR_END_LOC != null && String(dwr.DWR_END_LOC).trim() !== ''),
       today_date: today,
       employee_id: employeeId
     });
@@ -1381,7 +1416,7 @@ const startDay = async (req, res) => {
     }
 
     // Get today's date in YYYY-MM-DD format
-    const today = new Date().toISOString().split('T')[0];
+    const today = todayLocalDate();
     
     // Check if employee already started day today
     const [existingDwr] = await db.promise().query(`
@@ -1471,7 +1506,7 @@ const endDay = async (req, res) => {
     }
 
     // Get today's date in YYYY-MM-DD format
-    const today = new Date().toISOString().split('T')[0];
+    const today = todayLocalDate();
     
     // Check if employee has started day today
     const [existingDwr] = await db.promise().query(`
@@ -1488,8 +1523,9 @@ const endDay = async (req, res) => {
 
     const dwr = existingDwr[0];
     
-    // Check if day is already ended
-    if (dwr.DWR_STATUS === 'approved') {
+    // Check if day is already ended / submitted for admin review
+    const currentStatus = String(dwr.DWR_STATUS || '').toLowerCase();
+    if (['pending', 'approved', 'rejected'].includes(currentStatus)) {
       return res.status(400).json({
         success: false,
         message: 'You have already ended your day today',
@@ -1497,13 +1533,14 @@ const endDay = async (req, res) => {
       });
     }
 
-    // Update DWR entry to end the day
+    // Update DWR entry to end the day (pending admin approval)
     const currentTimestamp = new Date();
     
     await db.promise().query(`
       UPDATE dwr_detail SET 
         DWR_STATUS = ?,
         DWR_EXPENSES = ?,
+        DWR_EXPENSE_STATUS = ?,
         DWR_END_STA = ?,
         DWR_END_LOC = ?,
         DWR_REMARKS = ?,
@@ -1511,8 +1548,9 @@ const endDay = async (req, res) => {
         TIME_STAMP = ?
       WHERE DWR_ID = ?
     `, [
-      'approved',          // DWR_STATUS
+      'pending',           // DWR_STATUS - awaiting admin review
       DWR_EXPENSES || 0,   // DWR_EXPENSES (default to 0 if not provided)
+      'pending',           // DWR_EXPENSE_STATUS
       DWR_END_STA,         // DWR_END_STA
       DWR_END_LOC,         // DWR_END_LOC
       DWR_REMARKS || '',   // DWR_REMARKS (default to empty if not provided)
@@ -1564,6 +1602,7 @@ const createCustomerByEmployee = async (req, res) => {
       province,
       zip,
       address,
+      storeName,
       // Address fields
       addressDetails,
       addressCity,
@@ -1623,7 +1662,7 @@ const createCustomerByEmployee = async (req, res) => {
       ) VALUES (
         1, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'customer', 'Y', 1, ?
       )`,
-      [username, customerEmail, mobile, hashedPassword, city, province, zip, address, req.user.USERNAME]
+      [username, customerEmail, mobile, hashedPassword, city, province, zip, address, auditActor(req.user)]
     );
 
     const userId = userResult.insertId;
@@ -1694,17 +1733,18 @@ const createCustomerByEmployee = async (req, res) => {
     // Insert retailer profile
     await connection.query(
       `INSERT INTO retailer_info (
-        RET_CODE, RET_TYPE, RET_NAME, RET_MOBILE_NO, RET_ADDRESS, RET_PIN_CODE, 
+        RET_CODE, RET_TYPE, RET_NAME, RET_SHOP_NAME, RET_MOBILE_NO, RET_ADDRESS, RET_PIN_CODE, 
         RET_EMAIL_ID, RET_PHOTO, RET_COUNTRY, RET_STATE, RET_CITY, 
         RET_LAT, RET_LONG, RET_DEL_STATUS, CREATED_DATE, UPDATED_DATE, 
         CREATED_BY, UPDATED_BY, BARCODE_URL
       ) VALUES (
-        ?, 'Grocery', ?, ?, ?, ?, ?, 'default-photo.jpg', ?, ?, ?, 
+        ?, 'Grocery', ?, ?, ?, ?, ?, ?, 'default-photo.jpg', ?, ?, ?, 
         ?, ?, 'active', NOW(), NOW(), ?, ?, ?
       )`,
       [
         retCode,
         username,
+        storeName || username,
         mobile,
         addressDetails || address || 'Not provided',
         addressPincode || zip || 0,
@@ -1716,10 +1756,11 @@ const createCustomerByEmployee = async (req, res) => {
         long || null,
         req.user.USERNAME,
         req.user.USERNAME,
-        qrFileName
+        qrFileName ? `/uploads/retailers/qrcode/${qrFileName}` : null
       ]
     );
 
+    await markLeadsConvertedByMobile(connection, mobile);
     await connection.commit();
 
     // Get created customer details
@@ -1741,7 +1782,7 @@ const createCustomerByEmployee = async (req, res) => {
       success: true,
       message: 'Customer and retailer profile created successfully by employee',
       data: {
-        customer: customerDetails[0],
+        customer: omitPassword(customerDetails[0]),
         addresses: addresses,
         createdBy: req.user.USERNAME,
         createdByRole: 'employee',
@@ -1778,6 +1819,7 @@ const createCustomerWithMultipleAddressesByEmployee = async (req, res) => {
       province,
       zip,
       address,
+      storeName,
       addresses = [], // Array of address objects
       // Retailer location fields
       lat,
@@ -1829,7 +1871,7 @@ const createCustomerWithMultipleAddressesByEmployee = async (req, res) => {
       ) VALUES (
         1, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'customer', 'Y', 1, ?
       )`,
-      [username, customerEmail, mobile, hashedPassword, city, province, zip, address, req.user.USERNAME]
+      [username, customerEmail, mobile, hashedPassword, city, province, zip, address, auditActor(req.user)]
     );
 
     const userId = userResult.insertId;
@@ -1916,17 +1958,18 @@ const createCustomerWithMultipleAddressesByEmployee = async (req, res) => {
     // Insert retailer profile
     await connection.query(
       `INSERT INTO retailer_info (
-        RET_CODE, RET_TYPE, RET_NAME, RET_MOBILE_NO, RET_ADDRESS, RET_PIN_CODE, 
+        RET_CODE, RET_TYPE, RET_NAME, RET_SHOP_NAME, RET_MOBILE_NO, RET_ADDRESS, RET_PIN_CODE, 
         RET_EMAIL_ID, RET_PHOTO, RET_COUNTRY, RET_STATE, RET_CITY, 
         RET_LAT, RET_LONG, RET_DEL_STATUS, CREATED_DATE, UPDATED_DATE, 
         CREATED_BY, UPDATED_BY, BARCODE_URL
       ) VALUES (
-        ?, 'Grocery', ?, ?, ?, ?, ?, 'default-photo.jpg', ?, ?, ?, 
+        ?, 'Grocery', ?, ?, ?, ?, ?, ?, 'default-photo.jpg', ?, ?, ?, 
         ?, ?, 'active', NOW(), NOW(), ?, ?, ?
       )`,
       [
         retCode,
         username,
+        storeName || username,
         mobile,
         address || 'Not provided',
         zip || 0,
@@ -1938,10 +1981,11 @@ const createCustomerWithMultipleAddressesByEmployee = async (req, res) => {
         long || null,
         req.user.USERNAME,
         req.user.USERNAME,
-        qrFileName
+        qrFileName ? `/uploads/retailers/qrcode/${qrFileName}` : null
       ]
     );
 
+    await markLeadsConvertedByMobile(connection, mobile);
     await connection.commit();
 
     // Get created customer details
@@ -1963,7 +2007,7 @@ const createCustomerWithMultipleAddressesByEmployee = async (req, res) => {
       success: true,
       message: 'Customer with multiple addresses and retailer profile created successfully by employee',
       data: {
-        customer: customerDetails[0],
+        customer: omitPassword(customerDetails[0]),
         addresses: customerAddresses,
         createdBy: req.user.USERNAME,
         createdByRole: 'employee',
@@ -2017,7 +2061,7 @@ const getCustomerDetailsByEmployee = async (req, res) => {
     const [orderSummary] = await db.promise().query(
       `SELECT 
         COUNT(*) as total_orders,
-        SUM(CASE WHEN CO_STATUS = 'completed' THEN 1 ELSE 0 END) as completed_orders,
+        SUM(CASE WHEN CO_STATUS IN ('completed', 'delivered') THEN 1 ELSE 0 END) as completed_orders,
         SUM(CASE WHEN CO_STATUS = 'pending' THEN 1 ELSE 0 END) as pending_orders,
         SUM(CASE WHEN CO_STATUS = 'cancelled' THEN 1 ELSE 0 END) as cancelled_orders,
         SUM(CO_TOTAL_AMT) as total_order_value
@@ -2030,7 +2074,7 @@ const getCustomerDetailsByEmployee = async (req, res) => {
       success: true,
       message: 'Customer details fetched successfully by employee',
       data: {
-        customer: customerDetails[0],
+        customer: omitPassword(customerDetails[0]),
         addresses: addresses,
         orderSummary: orderSummary[0] || {
           total_orders: 0,
@@ -2139,6 +2183,360 @@ const searchCustomersByEmployee = async (req, res) => {
   }
 };
 
+const buildEmployeeDwrDateFilter = (period, startDate, endDate) => {
+  const today = todayLocalDate();
+  const normalized = String(period || 'monthly').toLowerCase();
+
+  if (normalized === 'daily') {
+    return { clause: 'AND DATE(d.DWR_DATE) = ?', params: [today], label: 'Daily' };
+  }
+  if (normalized === 'monthly') {
+    return {
+      clause: 'AND YEAR(d.DWR_DATE) = YEAR(?) AND MONTH(d.DWR_DATE) = MONTH(?)',
+      params: [today, today],
+      label: 'Monthly',
+    };
+  }
+  if (normalized === 'annual') {
+    return {
+      clause: 'AND YEAR(d.DWR_DATE) = YEAR(?)',
+      params: [today],
+      label: 'Annual',
+    };
+  }
+  if (normalized === 'range') {
+    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    if (!startDate || !endDate || !dateRegex.test(startDate) || !dateRegex.test(endDate)) {
+      const error = new Error('startDate and endDate are required in YYYY-MM-DD format for range filter');
+      error.statusCode = 400;
+      throw error;
+    }
+    if (startDate > endDate) {
+      const error = new Error('startDate cannot be after endDate');
+      error.statusCode = 400;
+      throw error;
+    }
+    return {
+      clause: 'AND DATE(d.DWR_DATE) BETWEEN ? AND ?',
+      params: [startDate, endDate],
+      label: 'Date Range',
+    };
+  }
+
+  return { clause: '', params: [], label: 'All' };
+};
+
+const getEmployeeDwrList = async (req, res) => {
+  try {
+    const employeeId = req.user.USER_ID;
+    const { period = 'monthly', startDate, endDate, page = 1, limit = 30 } = req.query;
+    const offset = (Math.max(parseInt(page, 10) || 1, 1) - 1) * (parseInt(limit, 10) || 30);
+    const pageLimit = Math.min(Math.max(parseInt(limit, 10) || 30, 1), 100);
+
+    let dateFilter;
+    try {
+      dateFilter = buildEmployeeDwrDateFilter(period, startDate, endDate);
+    } catch (filterError) {
+      return res.status(filterError.statusCode || 400).json({
+        success: false,
+        message: filterError.message,
+      });
+    }
+
+    const baseParams = [employeeId, ...dateFilter.params];
+
+    const [dwrData] = await db.promise().query(
+      `SELECT 
+        d.DWR_ID, d.DWR_EMP_ID, d.DWR_NO, d.DWR_DATE, d.DWR_STATUS, d.DWR_EXPENSES,
+        d.DWR_EXPENSE_STATUS, d.DWR_START_STA, d.DWR_END_STA, d.DWR_START_LOC, d.DWR_END_LOC,
+        d.DWR_REMARKS, d.DWR_ADMIN_REMARKS, d.DWR_APP_BY, d.DWR_APP_DATE,
+        d.DWR_SUBMIT, d.LAST_USER, d.TIME_STAMP,
+        DATE(d.DWR_DATE) as work_date,
+        TIME(d.DWR_SUBMIT) as start_time_only,
+        TIME(d.TIME_STAMP) as end_time_only,
+        start_sta.STA_NAME as start_station_name,
+        end_sta.STA_NAME as end_station_name
+      FROM dwr_detail d
+      LEFT JOIN sta_master start_sta ON d.DWR_START_STA = start_sta.STA_ID AND start_sta.DEL_STATUS = 0
+      LEFT JOIN sta_master end_sta ON d.DWR_END_STA = end_sta.STA_ID AND end_sta.DEL_STATUS = 0
+      WHERE d.DWR_EMP_ID = ?
+        AND d.DEL_STATUS = 0
+        AND (
+          LOWER(d.DWR_STATUS) IN ('pending', 'approved', 'rejected')
+          OR (d.DWR_END_LOC IS NOT NULL AND TRIM(d.DWR_END_LOC) <> '')
+        )
+        ${dateFilter.clause}
+      ORDER BY d.DWR_DATE DESC, d.DWR_ID DESC
+      LIMIT ? OFFSET ?`,
+      [...baseParams, pageLimit, offset]
+    );
+
+    const [countResult] = await db.promise().query(
+      `SELECT COUNT(*) as total
+       FROM dwr_detail d
+       WHERE d.DWR_EMP_ID = ?
+         AND d.DEL_STATUS = 0
+         AND (
+           LOWER(d.DWR_STATUS) IN ('pending', 'approved', 'rejected')
+           OR (d.DWR_END_LOC IS NOT NULL AND TRIM(d.DWR_END_LOC) <> '')
+         )
+         ${dateFilter.clause}`,
+      baseParams
+    );
+
+    const [summaryStats] = await db.promise().query(
+      `SELECT 
+        COUNT(*) as total_dsr_entries,
+        COUNT(CASE WHEN LOWER(d.DWR_STATUS) = 'approved' THEN 1 END) as approved_days,
+        COUNT(CASE WHEN LOWER(d.DWR_STATUS) = 'pending' THEN 1 END) as pending_days,
+        COUNT(CASE WHEN LOWER(d.DWR_STATUS) = 'rejected' THEN 1 END) as rejected_days,
+        SUM(CASE WHEN d.DWR_EXPENSES IS NOT NULL THEN d.DWR_EXPENSES ELSE 0 END) as total_expenses,
+        MIN(d.DWR_DATE) as first_work_date,
+        MAX(d.DWR_DATE) as last_work_date
+      FROM dwr_detail d
+      WHERE d.DWR_EMP_ID = ?
+        AND d.DEL_STATUS = 0
+        AND (
+          LOWER(d.DWR_STATUS) IN ('pending', 'approved', 'rejected')
+          OR (d.DWR_END_LOC IS NOT NULL AND TRIM(d.DWR_END_LOC) <> '')
+        )
+        ${dateFilter.clause}`,
+      baseParams
+    );
+
+    // Consolidated sales for the filtered submitted DSRs
+    const [salesRows] = await db.promise().query(
+      `SELECT 
+        COUNT(DISTINCT co.CO_ID) as total_orders,
+        COALESCE(SUM(co.CO_TOTAL_AMT), 0) as total_sales
+       FROM dwr_detail d
+       LEFT JOIN cdwr_detail cd ON cd.CDWR_VDWR_ID = d.DWR_ID AND cd.DEL_STATUS = '0'
+       LEFT JOIN cust_order co ON (
+         co.CO_ID = cd.CDWR_CUST_ORDER_ID
+         OR (cd.CDWR_CUST_ORDER_ID IS NULL AND co.CREATED_BY = CAST(d.DWR_EMP_ID AS CHAR) AND DATE(co.CREATED_DATE) = DATE(d.DWR_DATE))
+       )
+       WHERE d.DWR_EMP_ID = ?
+         AND d.DEL_STATUS = 0
+         AND (
+           LOWER(d.DWR_STATUS) IN ('pending', 'approved', 'rejected')
+           OR (d.DWR_END_LOC IS NOT NULL AND TRIM(d.DWR_END_LOC) <> '')
+         )
+         ${dateFilter.clause}`,
+      baseParams
+    );
+
+    const summary = summaryStats[0] || {};
+    const sales = salesRows[0] || {};
+    const totalRecords = countResult[0]?.total || 0;
+    const totalPages = Math.ceil(totalRecords / pageLimit) || 1;
+
+    const formatted = dwrData.map((record) => ({
+      dwr_id: record.DWR_ID,
+      dwr_number: record.DWR_NO,
+      work_date: record.work_date,
+      status: record.DWR_STATUS,
+      expenses: Number(record.DWR_EXPENSES) || 0,
+      expense_status: record.DWR_EXPENSE_STATUS || 'pending',
+      remarks: record.DWR_REMARKS || '',
+      admin_remarks: record.DWR_ADMIN_REMARKS || '',
+      approved_by: record.DWR_APP_BY || null,
+      approved_date: record.DWR_APP_DATE || null,
+      day_start: {
+        station_id: record.DWR_START_STA,
+        station_name: record.start_station_name || 'Station not found',
+        location: record.DWR_START_LOC,
+        time: record.start_time_only,
+        full_timestamp: record.DWR_SUBMIT,
+      },
+      day_end: {
+        station_id: record.DWR_END_STA,
+        station_name: record.end_station_name || (record.DWR_END_STA ? 'Station not found' : null),
+        location: record.DWR_END_LOC,
+        time: record.end_time_only,
+        full_timestamp: record.TIME_STAMP,
+      },
+    }));
+
+    res.json({
+      success: true,
+      message: 'Submitted DSR list fetched successfully',
+      data: {
+        filter: {
+          period: String(period || 'monthly').toLowerCase(),
+          label: dateFilter.label,
+          start_date: startDate || null,
+          end_date: endDate || null,
+        },
+        consolidated: {
+          total_dsr_entries: summary.total_dsr_entries || 0,
+          approved_days: summary.approved_days || 0,
+          pending_days: summary.pending_days || 0,
+          rejected_days: summary.rejected_days || 0,
+          total_expenses: Number(summary.total_expenses) || 0,
+          total_orders: Number(sales.total_orders) || 0,
+          total_sales: Number(sales.total_sales) || 0,
+          first_work_date: summary.first_work_date || null,
+          last_work_date: summary.last_work_date || null,
+        },
+        dsr_records: formatted,
+        pagination: {
+          currentPage: Math.max(parseInt(page, 10) || 1, 1),
+          totalPages,
+          totalRecords,
+          limit: pageLimit,
+          hasNext: (Math.max(parseInt(page, 10) || 1, 1)) < totalPages,
+          hasPrev: (Math.max(parseInt(page, 10) || 1, 1)) > 1,
+        },
+      },
+    });
+  } catch (error) {
+    console.error('Get employee DSR list error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching DSR list',
+      error: error.message,
+    });
+  }
+};
+
+const getEmployeeDwrRecordById = async (req, res) => {
+  try {
+    const employeeId = req.user.USER_ID;
+    const { dwrId } = req.params;
+
+    const [dwrRows] = await db.promise().query(
+      `SELECT 
+        d.DWR_ID, d.DWR_EMP_ID, d.DWR_NO, d.DWR_DATE, d.DWR_STATUS, d.DWR_EXPENSES,
+        d.DWR_EXPENSE_STATUS, d.DWR_START_STA, d.DWR_END_STA, d.DWR_START_LOC, d.DWR_END_LOC,
+        d.DWR_REMARKS, d.DWR_ADMIN_REMARKS, d.DWR_APP_BY, d.DWR_APP_DATE,
+        d.DWR_SUBMIT, d.DEL_STATUS, d.LAST_USER, d.TIME_STAMP,
+        DATE(d.DWR_DATE) as work_date,
+        TIME(d.DWR_SUBMIT) as start_time_only,
+        TIME(d.TIME_STAMP) as end_time_only,
+        start_sta.STA_NAME as start_station_name,
+        end_sta.STA_NAME as end_station_name,
+        u.USERNAME as employee_name, u.EMAIL as employee_email, u.MOBILE as employee_mobile, u.PHOTO as employee_photo
+      FROM dwr_detail d
+      LEFT JOIN sta_master start_sta ON d.DWR_START_STA = start_sta.STA_ID AND start_sta.DEL_STATUS = 0
+      LEFT JOIN sta_master end_sta ON d.DWR_END_STA = end_sta.STA_ID AND end_sta.DEL_STATUS = 0
+      LEFT JOIN user_info u ON u.USER_ID = d.DWR_EMP_ID
+      WHERE d.DWR_ID = ? AND d.DWR_EMP_ID = ? AND d.DEL_STATUS = 0
+      LIMIT 1`,
+      [dwrId, employeeId]
+    );
+
+    if (dwrRows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'DSR record not found',
+      });
+    }
+
+    const record = dwrRows[0];
+    const workDate = record.work_date;
+
+    const [linkedOrderIds] = await db.promise().query(
+      `SELECT DISTINCT CDWR_CUST_ORDER_ID as ORDER_ID
+       FROM cdwr_detail
+       WHERE CDWR_VDWR_ID = ? AND DEL_STATUS = '0' AND CDWR_CUST_ORDER_ID IS NOT NULL`,
+      [dwrId]
+    );
+
+    let orders = [];
+    if (linkedOrderIds.length > 0) {
+      const ids = linkedOrderIds.map((row) => row.ORDER_ID);
+      const [orderRows] = await db.promise().query(
+        `SELECT co.CO_ID as ORDER_ID, co.CO_NO as ORDER_NUMBER, co.CO_CUST_CODE as USER_ID,
+                co.CO_TOTAL_AMT as ORDER_TOTAL, co.CO_STATUS as ORDER_STATUS,
+                co.CO_DELIVERY_ADDRESS as DELIVERY_ADDRESS, co.CO_PAYMENT_MODE as PAYMENT_METHOD,
+                co.CREATED_DATE, co.UPDATED_DATE,
+                co.CO_CUST_NAME as CUSTOMER_NAME, co.CO_CUST_MOBILE as CUSTOMER_MOBILE
+         FROM cust_order co
+         WHERE co.CO_ID IN (?)
+         ORDER BY co.CREATED_DATE DESC`,
+        [ids]
+      );
+      orders = orderRows;
+    } else {
+      const [orderRows] = await db.promise().query(
+        `SELECT co.CO_ID as ORDER_ID, co.CO_NO as ORDER_NUMBER, co.CO_CUST_CODE as USER_ID,
+                co.CO_TOTAL_AMT as ORDER_TOTAL, co.CO_STATUS as ORDER_STATUS,
+                co.CO_DELIVERY_ADDRESS as DELIVERY_ADDRESS, co.CO_PAYMENT_MODE as PAYMENT_METHOD,
+                co.CREATED_DATE, co.UPDATED_DATE,
+                co.CO_CUST_NAME as CUSTOMER_NAME, co.CO_CUST_MOBILE as CUSTOMER_MOBILE
+         FROM cust_order co
+         WHERE co.CREATED_BY = ? AND DATE(co.CREATED_DATE) = ?
+         ORDER BY co.CREATED_DATE DESC`,
+        [String(employeeId), workDate]
+      );
+      orders = orderRows;
+    }
+
+    orders = await attachOrderItemTotals(orders);
+
+    const salesSummary = {
+      total_orders: orders.length,
+      total_sales: orders.reduce((sum, order) => sum + (Number(order.ORDER_TOTAL) || 0), 0),
+      confirmed_orders: orders.filter((o) =>
+        ['confirmed', 'processing', 'shipped', 'delivered'].includes(String(o.ORDER_STATUS || '').toLowerCase())
+      ).length,
+      pending_orders: orders.filter((o) => String(o.ORDER_STATUS || '').toLowerCase() === 'pending').length,
+      cancelled_orders: orders.filter((o) => String(o.ORDER_STATUS || '').toLowerCase() === 'cancelled').length,
+      delivered_orders: orders.filter((o) => String(o.ORDER_STATUS || '').toLowerCase() === 'delivered').length,
+    };
+
+    res.json({
+      success: true,
+      message: 'DSR details fetched successfully',
+      data: {
+        dsr: {
+          dwr_id: record.DWR_ID,
+          dwr_number: record.DWR_NO,
+          work_date: record.work_date,
+          status: record.DWR_STATUS,
+          expenses: Number(record.DWR_EXPENSES) || 0,
+          expense_status: record.DWR_EXPENSE_STATUS || 'pending',
+          remarks: record.DWR_REMARKS || '',
+          admin_remarks: record.DWR_ADMIN_REMARKS || '',
+          approved_by: record.DWR_APP_BY || null,
+          approved_date: record.DWR_APP_DATE || null,
+          day_start: {
+            station_id: record.DWR_START_STA,
+            station_name: record.start_station_name || 'Station not found',
+            location: record.DWR_START_LOC,
+            time: record.start_time_only,
+            full_timestamp: record.DWR_SUBMIT,
+          },
+          day_end: {
+            station_id: record.DWR_END_STA,
+            station_name: record.end_station_name || (record.DWR_END_STA ? 'Station not found' : null),
+            location: record.DWR_END_LOC,
+            time: record.end_time_only,
+            full_timestamp: record.TIME_STAMP,
+          },
+          last_updated_by: record.LAST_USER,
+        },
+        employee: {
+          user_id: record.DWR_EMP_ID,
+          username: record.employee_name,
+          email: record.employee_email,
+          mobile: record.employee_mobile,
+          photo: publicMediaUrl(record.employee_photo, 'users/profiles') || record.employee_photo,
+        },
+        sales_summary: salesSummary,
+        orders,
+      },
+    });
+  } catch (error) {
+    console.error('Get employee DSR record error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching DSR details',
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
   fetchOrders,
   searchOrders,
@@ -2153,6 +2551,8 @@ module.exports = {
   getTodayDwr,
   startDay,
   endDay,
+  getEmployeeDwrList,
+  getEmployeeDwrRecordById,
   createCustomerByEmployee,
   createCustomerWithMultipleAddressesByEmployee,
   getCustomerDetailsByEmployee,

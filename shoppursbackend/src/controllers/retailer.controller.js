@@ -1,4 +1,243 @@
 const { pool: db } = require('../config/database');
+const {
+  publicMediaUrl,
+  attachOrderItemTotals,
+  ORDER_DETAILS_TOTALS_JOIN,
+  orderLineAmountSql,
+} = require('../utils/helpers');
+
+const withRetailerMedia = (retailer) => {
+  if (!retailer) return retailer;
+  return {
+    ...retailer,
+    RET_PHOTO: publicMediaUrl(retailer.RET_PHOTO, 'retailers/profiles') || retailer.RET_PHOTO,
+    RET_OWNER_PHOTO:
+      publicMediaUrl(retailer.RET_OWNER_PHOTO, 'retailers/profiles') ||
+      retailer.RET_OWNER_PHOTO,
+    BARCODE_URL: publicMediaUrl(retailer.BARCODE_URL, 'retailers/qrcode') || retailer.BARCODE_URL,
+  };
+};
+
+async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
+  const period = String(options.period || 'daily').toLowerCase();
+  const startDate = options.startDate;
+  const endDate = options.endDate;
+
+  let dateClause = '';
+  const filterParams = [retailerMobile];
+
+  if (period === 'daily') {
+    dateClause = 'AND DATE(co.CREATED_DATE) = CURDATE()';
+  } else if (period === 'monthly') {
+    dateClause =
+      'AND YEAR(co.CREATED_DATE) = YEAR(CURDATE()) AND MONTH(co.CREATED_DATE) = MONTH(CURDATE())';
+  } else if (period === 'annual') {
+    dateClause = 'AND YEAR(co.CREATED_DATE) = YEAR(CURDATE())';
+  } else if (period === 'range') {
+    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    if (!startDate || !endDate || !dateRegex.test(startDate) || !dateRegex.test(endDate)) {
+      const error = new Error('startDate and endDate (YYYY-MM-DD) are required for range filter');
+      error.statusCode = 400;
+      throw error;
+    }
+    if (startDate > endDate) {
+      const error = new Error('startDate cannot be after endDate');
+      error.statusCode = 400;
+      throw error;
+    }
+    dateClause = 'AND DATE(co.CREATED_DATE) BETWEEN ? AND ?';
+    filterParams.push(startDate, endDate);
+  }
+
+  const [totalSales] = await db.promise().query(
+    `SELECT 
+      COUNT(*) as total_orders,
+      COALESCE(SUM(cod.calculated_total), 0) as total_sales_amount,
+      COALESCE(SUM(cod.total_quantity), 0) as total_items_sold,
+      COALESCE(AVG(cod.calculated_total), 0) as average_order_value
+    FROM cust_order co
+    ${ORDER_DETAILS_TOTALS_JOIN}
+    WHERE co.CO_CUST_MOBILE = ?
+      AND co.CO_STATUS != 'cancelled'
+      ${dateClause}`,
+    filterParams
+  );
+
+  let chartRows = [];
+  let chartMode = 'daily';
+
+  if (period === 'annual') {
+    chartMode = 'monthly';
+    const [rows] = await db.promise().query(
+      `SELECT 
+        DATE_FORMAT(co.CREATED_DATE, '%Y-%m') as label,
+        COUNT(*) as orders_count,
+        COALESCE(SUM(cod.calculated_total), 0) as sales_amount,
+        COALESCE(SUM(cod.total_quantity), 0) as items_sold
+      FROM cust_order co
+      ${ORDER_DETAILS_TOTALS_JOIN}
+      WHERE co.CO_CUST_MOBILE = ?
+        AND co.CO_STATUS != 'cancelled'
+        AND YEAR(co.CREATED_DATE) = YEAR(CURDATE())
+      GROUP BY DATE_FORMAT(co.CREATED_DATE, '%Y-%m')
+      ORDER BY label ASC`,
+      [retailerMobile]
+    );
+    chartRows = rows;
+  } else if (period === 'monthly') {
+    const [rows] = await db.promise().query(
+      `SELECT 
+        DATE(co.CREATED_DATE) as label,
+        COUNT(*) as orders_count,
+        COALESCE(SUM(cod.calculated_total), 0) as sales_amount,
+        COALESCE(SUM(cod.total_quantity), 0) as items_sold
+      FROM cust_order co
+      ${ORDER_DETAILS_TOTALS_JOIN}
+      WHERE co.CO_CUST_MOBILE = ?
+        AND co.CO_STATUS != 'cancelled'
+        AND YEAR(co.CREATED_DATE) = YEAR(CURDATE())
+        AND MONTH(co.CREATED_DATE) = MONTH(CURDATE())
+      GROUP BY DATE(co.CREATED_DATE)
+      ORDER BY label ASC`,
+      [retailerMobile]
+    );
+    chartRows = rows;
+  } else if (period === 'range') {
+    const [rows] = await db.promise().query(
+      `SELECT 
+        DATE(co.CREATED_DATE) as label,
+        COUNT(*) as orders_count,
+        COALESCE(SUM(cod.calculated_total), 0) as sales_amount,
+        COALESCE(SUM(cod.total_quantity), 0) as items_sold
+      FROM cust_order co
+      ${ORDER_DETAILS_TOTALS_JOIN}
+      WHERE co.CO_CUST_MOBILE = ?
+        AND co.CO_STATUS != 'cancelled'
+        AND DATE(co.CREATED_DATE) BETWEEN ? AND ?
+      GROUP BY DATE(co.CREATED_DATE)
+      ORDER BY label ASC`,
+      [retailerMobile, startDate, endDate]
+    );
+    chartRows = rows;
+  } else {
+    // daily: last 7 days trend for chart context
+    const [rows] = await db.promise().query(
+      `SELECT 
+        DATE(co.CREATED_DATE) as label,
+        COUNT(*) as orders_count,
+        COALESCE(SUM(cod.calculated_total), 0) as sales_amount,
+        COALESCE(SUM(cod.total_quantity), 0) as items_sold
+      FROM cust_order co
+      ${ORDER_DETAILS_TOTALS_JOIN}
+      WHERE co.CO_CUST_MOBILE = ?
+        AND co.CO_STATUS != 'cancelled'
+        AND DATE(co.CREATED_DATE) >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)
+      GROUP BY DATE(co.CREATED_DATE)
+      ORDER BY label ASC`,
+      [retailerMobile]
+    );
+    chartRows = rows;
+  }
+
+  const [topProducts] = await db.promise().query(
+    `SELECT 
+      cod.PROD_NAME as product_name,
+      SUM(cod.COD_QTY) as total_quantity,
+      SUM(${orderLineAmountSql('cod')}) as total_amount,
+      COUNT(DISTINCT co.CO_ID) as order_count
+    FROM cust_order co
+    JOIN cust_order_details cod ON co.CO_ID = cod.COD_CO_ID
+    WHERE co.CO_CUST_MOBILE = ?
+      AND co.CO_STATUS != 'cancelled'
+      ${dateClause}
+    GROUP BY cod.PROD_ID, cod.PROD_NAME
+    ORDER BY total_quantity DESC
+    LIMIT 10`,
+    filterParams
+  );
+
+  const [recentOrders] = await db.promise().query(
+    `SELECT 
+      co.CO_ID as ORDER_ID,
+      co.CO_NO as ORDER_NUMBER,
+      co.CREATED_DATE,
+      co.CO_CUST_NAME as customer_name,
+      co.CO_CUST_MOBILE as customer_mobile,
+      COALESCE(cod.calculated_total, 0) as ORDER_TOTAL,
+      cod.total_quantity,
+      co.CO_STATUS as ORDER_STATUS,
+      co.CO_PAYMENT_MODE as PAYMENT_METHOD
+    FROM cust_order co
+    ${ORDER_DETAILS_TOTALS_JOIN}
+    WHERE co.CO_CUST_MOBILE = ?
+      AND LOWER(co.CO_STATUS) = 'delivered'
+      ${dateClause}
+    ORDER BY co.CREATED_DATE DESC
+    LIMIT 6`,
+    filterParams
+  );
+
+  const round2 = (value) => Math.round((parseFloat(value) || 0) * 100) / 100;
+
+  const trendPoints = chartRows.map((row) => ({
+    label: row.label,
+    orders_count: Number(row.orders_count) || 0,
+    sales_amount: parseFloat(row.sales_amount) || 0,
+    items_sold: Number(row.items_sold) || 0,
+  }));
+
+  return {
+    filter: {
+      period,
+      start_date: startDate || null,
+      end_date: endDate || null,
+      chart_mode: chartMode,
+    },
+    sales_summary: {
+      total_orders: Number(totalSales[0].total_orders) || 0,
+      total_sales_amount: round2(totalSales[0].total_sales_amount),
+      total_items_sold: Number(totalSales[0].total_items_sold) || 0,
+      average_order_value: round2(totalSales[0].average_order_value),
+    },
+    graph_data: {
+      trend: trendPoints,
+      // Keep legacy keys for older clients
+      daily_sales: chartMode === 'daily'
+        ? trendPoints.map((p) => ({
+            date: p.label,
+            orders_count: p.orders_count,
+            sales_amount: p.sales_amount,
+            items_sold: p.items_sold,
+          }))
+        : [],
+      monthly_sales: chartMode === 'monthly'
+        ? trendPoints.map((p) => ({
+            month: p.label,
+            orders_count: p.orders_count,
+            sales_amount: p.sales_amount,
+            items_sold: p.items_sold,
+          }))
+        : [],
+    },
+    top_products: topProducts.map((row) => ({
+      product_name: row.product_name,
+      total_quantity: row.total_quantity,
+      total_amount: parseFloat(row.total_amount) || 0,
+      order_count: row.order_count,
+    })),
+    recent_orders: (await attachOrderItemTotals(recentOrders)).map((row) => ({
+      order_id: row.ORDER_ID,
+      order_number: row.ORDER_NUMBER,
+      order_date: row.CREATED_DATE,
+      customer_name: row.customer_name,
+      customer_mobile: row.customer_mobile,
+      total_amount: parseFloat(row.ORDER_TOTAL) || 0,
+      total_quantity: row.total_quantity || 0,
+      status: row.ORDER_STATUS,
+      payment_mode: row.PAYMENT_METHOD,
+    })),
+  };
+}
 
 const getRetailerList = async (req, res) => {
   try {
@@ -12,7 +251,7 @@ const getRetailerList = async (req, res) => {
 
     res.json({
       success: true,
-      data: retailers
+      data: retailers.map(withRetailerMedia)
     });
   } catch (error) {
     console.error('Error fetching retailer list:', error);
@@ -42,7 +281,7 @@ const getRetailerInfo = async (req, res) => {
 
     res.json({
       success: true,
-      data: retailers[0]
+      data: withRetailerMedia(retailers[0])
     });
   } catch (error) {
     console.error('Error fetching retailer info:', error);
@@ -57,7 +296,7 @@ const getRetailerInfo = async (req, res) => {
 const getRetailerByUserMobile = async (req, res) => {
   try {
     const userId = req.user.userId;
-    const { lat, long } = req.query;
+    const { lat, long, period = 'daily', startDate, endDate } = req.query;
 
     // First, get the user's mobile number
     const [users] = await db.promise().query(`
@@ -101,175 +340,25 @@ const getRetailerByUserMobile = async (req, res) => {
       retailer.RET_LONG = long;
     }
 
-    // Get users with the same mobile number as the retailer
-    const [retailerUsers] = await db.promise().query(`
-      SELECT USER_ID FROM user_info 
-      WHERE MOBILE = ? AND ISACTIVE = 'Y'
-    `, [retailerMobile]);
-
-    const userIds = retailerUsers.map(user => user.USER_ID);
-
-    if (userIds.length === 0) {
-      // No users found with retailer's mobile number, return empty data
-      res.json({
-        success: true,
-        data: {
-          retailer: retailer,
-          sales_summary: {
-            total_orders: 0,
-            total_sales_amount: 0,
-            total_items_sold: 0,
-            average_order_value: 0
-          },
-          graph_data: {
-            monthly_sales: [],
-            daily_sales: []
-          },
-          top_products: [],
-          recent_orders: []
-        }
+    let analytics;
+    try {
+      analytics = await getRetailerSalesAnalytics(retailerMobile, {
+        period,
+        startDate,
+        endDate,
       });
-      return;
+    } catch (filterError) {
+      return res.status(filterError.statusCode || 400).json({
+        success: false,
+        message: filterError.message,
+      });
     }
-
-    // Get total sales data from cust_order table
-    const [totalSales] = await db.promise().query(`
-      SELECT 
-        COUNT(*) as total_orders,
-        COALESCE(SUM(CO_TOTAL_AMT), 0) as total_sales_amount,
-        COALESCE(SUM(cod.total_quantity), 0) as total_items_sold,
-        COALESCE(AVG(CO_TOTAL_AMT), 0) as average_order_value
-      FROM cust_order co
-      LEFT JOIN (
-        SELECT COD_CO_ID, SUM(COD_QTY) as total_quantity 
-        FROM cust_order_details 
-        GROUP BY COD_CO_ID
-      ) cod ON co.CO_ID = cod.COD_CO_ID
-      WHERE co.CO_CUST_MOBILE = ? 
-        AND co.CO_STATUS != 'cancelled'
-    `, [retailerMobile]);
-
-    // Get monthly sales data for graph (last 12 months)
-    const [monthlySales] = await db.promise().query(`
-      SELECT 
-        DATE_FORMAT(CREATED_DATE, '%Y-%m') as month,
-        COUNT(*) as orders_count,
-        COALESCE(SUM(CO_TOTAL_AMT), 0) as sales_amount,
-        COALESCE(SUM(cod.total_quantity), 0) as items_sold
-      FROM cust_order co
-      LEFT JOIN (
-        SELECT COD_CO_ID, SUM(COD_QTY) as total_quantity 
-        FROM cust_order_details 
-        GROUP BY COD_CO_ID
-      ) cod ON co.CO_ID = cod.COD_CO_ID
-      WHERE co.CO_CUST_MOBILE = ?
-        AND co.CO_STATUS != 'cancelled'
-        AND co.CREATED_DATE >= DATE_SUB(CURDATE(), INTERVAL 12 MONTH)
-      GROUP BY DATE_FORMAT(CREATED_DATE, '%Y-%m')
-      ORDER BY month ASC
-    `, [retailerMobile]);
-
-    // Get daily sales data for the current month
-    const [dailySales] = await db.promise().query(`
-      SELECT 
-        DATE(CREATED_DATE) as date,
-        COUNT(*) as orders_count,
-        COALESCE(SUM(CO_TOTAL_AMT), 0) as sales_amount,
-        COALESCE(SUM(cod.total_quantity), 0) as items_sold
-      FROM cust_order co
-      LEFT JOIN (
-        SELECT COD_CO_ID, SUM(COD_QTY) as total_quantity 
-        FROM cust_order_details 
-        GROUP BY COD_CO_ID
-      ) cod ON co.CO_ID = cod.COD_CO_ID
-      WHERE co.CO_CUST_MOBILE = ?
-        AND co.CO_STATUS != 'cancelled'
-        AND MONTH(CREATED_DATE) = MONTH(CURDATE())
-        AND YEAR(CREATED_DATE) = YEAR(CURDATE())
-      GROUP BY DATE(CREATED_DATE)
-      ORDER BY date ASC
-    `, [retailerMobile]);
-
-    // Get top selling products
-    const [topProducts] = await db.promise().query(`
-      SELECT 
-        cod.PROD_NAME as product_name,
-        SUM(cod.COD_QTY) as total_quantity,
-        SUM(cod.COD_QTY * cod.PROD_SP) as total_amount,
-        COUNT(DISTINCT co.CO_ID) as order_count
-      FROM cust_order co
-      JOIN cust_order_details cod ON co.CO_ID = cod.COD_CO_ID
-      WHERE co.CO_CUST_MOBILE = ?
-        AND co.CO_STATUS != 'cancelled'
-      GROUP BY cod.PROD_ID, cod.PROD_NAME
-      ORDER BY total_quantity DESC
-      LIMIT 10
-    `, [retailerMobile]);
-
-    // Get recent orders
-    const [recentOrders] = await db.promise().query(`
-      SELECT 
-        co.CO_ID as ORDER_ID,
-        co.CO_NO as ORDER_NUMBER,
-        co.CREATED_DATE,
-        co.CO_CUST_NAME as customer_name,
-        co.CO_CUST_MOBILE as customer_mobile,
-        co.CO_TOTAL_AMT as ORDER_TOTAL,
-        cod.total_quantity,
-        co.CO_STATUS as ORDER_STATUS,
-        co.CO_PAYMENT_MODE as PAYMENT_METHOD
-      FROM cust_order co
-      LEFT JOIN (
-        SELECT COD_CO_ID, SUM(COD_QTY) as total_quantity 
-        FROM cust_order_details 
-        GROUP BY COD_CO_ID
-      ) cod ON co.CO_ID = cod.COD_CO_ID
-      WHERE co.CO_CUST_MOBILE = ?
-      ORDER BY co.CREATED_DATE DESC
-      LIMIT 10
-    `, [retailerMobile]);
 
     res.json({
       success: true,
       data: {
-        retailer: retailer,
-        sales_summary: {
-          total_orders: totalSales[0].total_orders,
-          total_sales_amount: parseFloat(totalSales[0].total_sales_amount),
-          total_items_sold: totalSales[0].total_items_sold,
-          average_order_value: parseFloat(totalSales[0].average_order_value)
-        },
-        graph_data: {
-          monthly_sales: monthlySales.map(row => ({
-            month: row.month,
-            orders_count: row.orders_count,
-            sales_amount: parseFloat(row.sales_amount),
-            items_sold: row.items_sold
-          })),
-          daily_sales: dailySales.map(row => ({
-            date: row.date,
-            orders_count: row.orders_count,
-            sales_amount: parseFloat(row.sales_amount),
-            items_sold: row.items_sold
-          }))
-        },
-        top_products: topProducts.map(row => ({
-          product_name: row.product_name,
-          total_quantity: row.total_quantity,
-          total_amount: parseFloat(row.total_amount),
-          order_count: row.order_count
-        })),
-        recent_orders: recentOrders.map(row => ({
-          order_id: row.ORDER_ID,
-          order_number: row.ORDER_NUMBER,
-          order_date: row.CREATED_DATE,
-          customer_name: row.customer_name,
-          customer_mobile: row.customer_mobile,
-          total_amount: parseFloat(row.ORDER_TOTAL),
-          total_quantity: row.total_quantity || 0,
-          status: row.ORDER_STATUS,
-          payment_mode: row.PAYMENT_METHOD
-        }))
+        retailer: withRetailerMedia(retailer),
+        ...analytics,
       }
     });
   } catch (error) {
@@ -434,16 +523,16 @@ const updateRetailerProfile = async (req, res) => {
     // Add photo URL if photo exists
     const retailerData = updatedRetailer[0];
     if (retailerData.RET_PHOTO) {
-      retailerData.RET_PHOTO_URL = `http://localhost:3000/uploads/retailers/profiles/${retailerData.RET_PHOTO}`;
+      retailerData.RET_PHOTO_URL = publicMediaUrl(retailerData.RET_PHOTO, 'retailers/profiles');
     }
 
     res.json({
       success: true,
       message: 'Retailer profile updated successfully',
-      data: retailerData,
+      data: withRetailerMedia(retailerData),
       uploadedFile: req.uploadedFile ? {
         filename: req.uploadedFile.filename,
-        url: `http://localhost:3000/uploads/retailers/profiles/${req.uploadedFile.filename}`
+        url: publicMediaUrl(req.uploadedFile.filename, 'retailers/profiles')
       } : null
     });
 
@@ -479,175 +568,13 @@ const getRetailerByIdAdmin = async (req, res) => {
 
     const retailerMobile = retailer.RET_MOBILE_NO;
 
-    // Get users with the same mobile number as the retailer
-    const [retailerUsers] = await db.promise().query(`
-      SELECT USER_ID FROM user_info 
-      WHERE MOBILE = ? AND ISACTIVE = 'Y'
-    `, [retailerMobile]);
-
-    const userIds = retailerUsers.map(user => user.USER_ID);
-
-    if (userIds.length === 0) {
-      // No users found with retailer's mobile number, return empty data
-      res.json({
-        success: true,
-        data: {
-          retailer: retailer,
-          sales_summary: {
-            total_orders: 0,
-            total_sales_amount: 0,
-            total_items_sold: 0,
-            average_order_value: 0
-          },
-          graph_data: {
-            monthly_sales: [],
-            daily_sales: []
-          },
-          top_products: [],
-          recent_orders: []
-        }
-      });
-      return;
-    }
-
-    // Get total sales data from cust_order table
-    const [totalSales] = await db.promise().query(`
-      SELECT 
-        COUNT(*) as total_orders,
-        COALESCE(SUM(CO_TOTAL_AMT), 0) as total_sales_amount,
-        COALESCE(SUM(cod.total_quantity), 0) as total_items_sold,
-        COALESCE(AVG(CO_TOTAL_AMT), 0) as average_order_value
-      FROM cust_order co
-      LEFT JOIN (
-        SELECT COD_CO_ID, SUM(COD_QTY) as total_quantity 
-        FROM cust_order_details 
-        GROUP BY COD_CO_ID
-      ) cod ON co.CO_ID = cod.COD_CO_ID
-      WHERE co.CO_CUST_MOBILE = ? 
-        AND co.CO_STATUS != 'cancelled'
-    `, [retailerMobile]);
-
-    // Get monthly sales data for graph (last 12 months)
-    const [monthlySales] = await db.promise().query(`
-      SELECT 
-        DATE_FORMAT(CREATED_DATE, '%Y-%m') as month,
-        COUNT(*) as orders_count,
-        COALESCE(SUM(CO_TOTAL_AMT), 0) as sales_amount,
-        COALESCE(SUM(cod.total_quantity), 0) as items_sold
-      FROM cust_order co
-      LEFT JOIN (
-        SELECT COD_CO_ID, SUM(COD_QTY) as total_quantity 
-        FROM cust_order_details 
-        GROUP BY COD_CO_ID
-      ) cod ON co.CO_ID = cod.COD_CO_ID
-      WHERE co.CO_CUST_MOBILE = ?
-        AND co.CO_STATUS != 'cancelled'
-        AND co.CREATED_DATE >= DATE_SUB(CURDATE(), INTERVAL 12 MONTH)
-      GROUP BY DATE_FORMAT(CREATED_DATE, '%Y-%m')
-      ORDER BY month ASC
-    `, [retailerMobile]);
-
-    // Get daily sales data for the current month
-    const [dailySales] = await db.promise().query(`
-      SELECT 
-        DATE(CREATED_DATE) as date,
-        COUNT(*) as orders_count,
-        COALESCE(SUM(CO_TOTAL_AMT), 0) as sales_amount,
-        COALESCE(SUM(cod.total_quantity), 0) as items_sold
-      FROM cust_order co
-      LEFT JOIN (
-        SELECT COD_CO_ID, SUM(COD_QTY) as total_quantity 
-        FROM cust_order_details 
-        GROUP BY COD_CO_ID
-      ) cod ON co.CO_ID = cod.COD_CO_ID
-      WHERE co.CO_CUST_MOBILE = ?
-        AND co.CO_STATUS != 'cancelled'
-        AND MONTH(CREATED_DATE) = MONTH(CURDATE())
-        AND YEAR(CREATED_DATE) = YEAR(CURDATE())
-      GROUP BY DATE(CREATED_DATE)
-      ORDER BY date ASC
-    `, [retailerMobile]);
-
-    // Get top selling products
-    const [topProducts] = await db.promise().query(`
-      SELECT 
-        cod.PROD_NAME as product_name,
-        SUM(cod.COD_QTY) as total_quantity,
-        SUM(cod.COD_QTY * cod.PROD_SP) as total_amount,
-        COUNT(DISTINCT co.CO_ID) as order_count
-      FROM cust_order co
-      JOIN cust_order_details cod ON co.CO_ID = cod.COD_CO_ID
-      WHERE co.CO_CUST_MOBILE = ?
-        AND co.CO_STATUS != 'cancelled'
-      GROUP BY cod.PROD_ID, cod.PROD_NAME
-      ORDER BY total_quantity DESC
-      LIMIT 10
-    `, [retailerMobile]);
-
-    // Get recent orders
-    const [recentOrders] = await db.promise().query(`
-      SELECT 
-        co.CO_ID as ORDER_ID,
-        co.CO_NO as ORDER_NUMBER,
-        co.CREATED_DATE,
-        co.CO_CUST_NAME as customer_name,
-        co.CO_CUST_MOBILE as customer_mobile,
-        co.CO_TOTAL_AMT as ORDER_TOTAL,
-        cod.total_quantity,
-        co.CO_STATUS as ORDER_STATUS,
-        co.CO_PAYMENT_MODE as PAYMENT_METHOD
-      FROM cust_order co
-      LEFT JOIN (
-        SELECT COD_CO_ID, SUM(COD_QTY) as total_quantity 
-        FROM cust_order_details 
-        GROUP BY COD_CO_ID
-      ) cod ON co.CO_ID = cod.COD_CO_ID
-      WHERE co.CO_CUST_MOBILE = ?
-      ORDER BY co.CREATED_DATE DESC
-      LIMIT 10
-    `, [retailerMobile]);
+    const analytics = await getRetailerSalesAnalytics(retailerMobile);
 
     res.json({
       success: true,
       data: {
-        retailer: retailer,
-        sales_summary: {
-          total_orders: totalSales[0].total_orders,
-          total_sales_amount: parseFloat(totalSales[0].total_sales_amount),
-          total_items_sold: totalSales[0].total_items_sold,
-          average_order_value: parseFloat(totalSales[0].average_order_value)
-        },
-        graph_data: {
-          monthly_sales: monthlySales.map(row => ({
-            month: row.month,
-            orders_count: row.orders_count,
-            sales_amount: parseFloat(row.sales_amount),
-            items_sold: row.items_sold
-          })),
-          daily_sales: dailySales.map(row => ({
-            date: row.date,
-            orders_count: row.orders_count,
-            sales_amount: parseFloat(row.sales_amount),
-            items_sold: row.items_sold
-          }))
-        },
-        top_products: topProducts.map(row => ({
-          product_name: row.product_name,
-          total_quantity: row.total_quantity,
-          total_amount: parseFloat(row.total_amount),
-          order_count: row.order_count
-        })),
-        recent_orders: recentOrders.map(row => ({
-          order_id: row.ORDER_ID,
-          order_number: row.ORDER_NUMBER,
-          order_date: row.CREATED_DATE,
-          customer_name: row.customer_name,
-          customer_mobile: row.customer_mobile,
-          total_amount: parseFloat(row.ORDER_TOTAL),
-          total_quantity: row.total_quantity || 0,
-          status: row.ORDER_STATUS,
-          payment_mode: row.PAYMENT_METHOD
-        }))
+        retailer: withRetailerMedia(retailer),
+        ...analytics,
       }
     });
   } catch (error) {
@@ -655,6 +582,123 @@ const getRetailerByIdAdmin = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Error fetching retailer information',
+      error: error.message
+    });
+  }
+};
+
+const getRetailerOrdersAdmin = async (req, res) => {
+  try {
+    const { retailerId } = req.params;
+    const { query = '', startDate, endDate, status } = req.query;
+    const searchTerm = String(query).trim();
+    const statusFilter = String(status || '').trim().toLowerCase();
+
+    const [retailers] = await db.promise().query(
+      `SELECT * FROM retailer_info WHERE RET_ID = ? AND RET_DEL_STATUS = 'active'`,
+      [retailerId]
+    );
+
+    if (retailers.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Retailer not found'
+      });
+    }
+
+    const retailer = retailers[0];
+    const retailerMobile = retailer.RET_MOBILE_NO;
+
+    const filters = ['co.CO_CUST_MOBILE = ?'];
+    const params = [retailerMobile];
+
+    if (searchTerm) {
+      filters.push(`(
+        co.CO_NO LIKE ? OR
+        co.CO_CUST_NAME LIKE ? OR
+        co.CO_CUST_MOBILE LIKE ? OR
+        co.CO_STATUS LIKE ? OR
+        co.CO_PAYMENT_MODE LIKE ?
+      )`);
+      const pattern = `%${searchTerm}%`;
+      params.push(pattern, pattern, pattern, pattern, pattern);
+    }
+
+    if (startDate) {
+      filters.push('DATE(co.CREATED_DATE) >= ?');
+      params.push(startDate);
+    }
+    if (endDate) {
+      filters.push('DATE(co.CREATED_DATE) <= ?');
+      params.push(endDate);
+    }
+    if (statusFilter && statusFilter !== 'all') {
+      filters.push('LOWER(co.CO_STATUS) = ?');
+      params.push(statusFilter);
+    }
+
+    const whereClause = filters.join(' AND ');
+
+    const [totalSales] = await db.promise().query(
+      `SELECT 
+        COUNT(*) as total_orders,
+        COALESCE(SUM(CASE WHEN co.CO_STATUS != 'cancelled' THEN cod.calculated_total ELSE 0 END), 0) as total_sales_amount,
+        COALESCE(SUM(CASE WHEN co.CO_STATUS != 'cancelled' THEN cod.total_quantity ELSE 0 END), 0) as total_items_sold,
+        COALESCE(AVG(CASE WHEN co.CO_STATUS != 'cancelled' THEN cod.calculated_total END), 0) as average_order_value
+       FROM cust_order co
+       ${ORDER_DETAILS_TOTALS_JOIN}
+       WHERE ${whereClause}`,
+      params
+    );
+
+    const [orders] = await db.promise().query(
+      `SELECT 
+        co.CO_ID as ORDER_ID,
+        co.CO_NO as ORDER_NUMBER,
+        co.CREATED_DATE,
+        co.CO_CUST_NAME as customer_name,
+        co.CO_CUST_MOBILE as customer_mobile,
+        COALESCE(cod.calculated_total, 0) as ORDER_TOTAL,
+        cod.total_quantity,
+        co.CO_STATUS as ORDER_STATUS,
+        co.CO_PAYMENT_MODE as PAYMENT_METHOD
+       FROM cust_order co
+       ${ORDER_DETAILS_TOTALS_JOIN}
+       WHERE ${whereClause}
+       ORDER BY co.CREATED_DATE DESC`,
+      params
+    );
+
+    const ordersWithTotals = await attachOrderItemTotals(orders);
+
+    res.json({
+      success: true,
+      data: {
+        retailer: withRetailerMedia(retailer),
+        sales_summary: {
+          total_orders: Number(totalSales[0].total_orders) || 0,
+          total_sales_amount: Math.round((parseFloat(totalSales[0].total_sales_amount) || 0) * 100) / 100,
+          total_items_sold: Number(totalSales[0].total_items_sold) || 0,
+          average_order_value: Math.round((parseFloat(totalSales[0].average_order_value) || 0) * 100) / 100
+        },
+        orders: ordersWithTotals.map(row => ({
+          order_id: row.ORDER_ID,
+          order_number: row.ORDER_NUMBER,
+          order_date: row.CREATED_DATE,
+          customer_name: row.customer_name,
+          customer_mobile: row.customer_mobile,
+          total_amount: parseFloat(row.ORDER_TOTAL) || 0,
+          total_quantity: row.total_quantity || 0,
+          status: row.ORDER_STATUS,
+          payment_mode: row.PAYMENT_METHOD
+        }))
+      }
+    });
+  } catch (error) {
+    console.error('Error fetching retailer orders:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching retailer orders',
       error: error.message
     });
   }
@@ -697,7 +741,7 @@ const searchRetailers = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: 'Retailers fetched successfully',
-      data: retailers
+      data: retailers.map(withRetailerMedia)
     });
 
   } catch (error) {
@@ -716,5 +760,6 @@ module.exports = {
   getRetailerByUserMobile,
   updateRetailerProfile,
   getRetailerByIdAdmin,
+  getRetailerOrdersAdmin,
   searchRetailers
 }; 

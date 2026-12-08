@@ -117,7 +117,7 @@ class _ManageUsersPageState extends State<ManageUsersPage> {
               children: [
                 CircleAvatar(
                   radius: 30,
-                  backgroundColor: const Color(0xFF9B1B1B).withOpacity(0.1),
+                  backgroundColor: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                   child: Text(
                     user['USERNAME'][0].toUpperCase(),
                     style: const TextStyle(
@@ -198,7 +198,7 @@ class _ManageUsersPageState extends State<ManageUsersPage> {
   String _formatDate(String? dateString) {
     if (dateString == null) return 'Unknown';
     try {
-      final date = DateTime.parse(dateString);
+      final date = DateTime.parse(dateString).toLocal();
       return '${date.day}/${date.month}/${date.year}';
     } catch (e) {
       return 'Invalid date';
@@ -268,7 +268,7 @@ class _ManageUsersPageState extends State<ManageUsersPage> {
                         items: const [
                           DropdownMenuItem(value: 'customer', child: Text('Customer')),
                           DropdownMenuItem(value: 'admin', child: Text('Admin')),
-                          DropdownMenuItem(value: 'deliver', child: Text('Delivery')),
+                          DropdownMenuItem(value: 'employee', child: Text('Employee')),
                         ],
                         onChanged: (value) {
                           if (value != null) {
@@ -324,7 +324,7 @@ class _ManageUsersPageState extends State<ManageUsersPage> {
                                     borderRadius: BorderRadius.circular(12),
                                     boxShadow: [
                                       BoxShadow(
-                                        color: Colors.black.withOpacity(0.05),
+                                        color: Colors.black.withValues(alpha: 0.05),
                                         blurRadius: 4,
                                         offset: const Offset(0, 2),
                                       ),
@@ -333,7 +333,7 @@ class _ManageUsersPageState extends State<ManageUsersPage> {
                                   child: ListTile(
                                     contentPadding: const EdgeInsets.all(16),
                                     leading: CircleAvatar(
-                                      backgroundColor: const Color(0xFF9B1B1B).withOpacity(0.1),
+                                      backgroundColor: const Color(0xFF9B1B1B).withValues(alpha: 0.1),
                                       child: Text(
                                         user['USERNAME'][0].toUpperCase(),
                                         style: const TextStyle(
@@ -370,7 +370,7 @@ class _ManageUsersPageState extends State<ManageUsersPage> {
                                         vertical: 4,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: _getUserTypeColor(user['USER_TYPE']).withOpacity(0.1),
+                                        color: _getUserTypeColor(user['USER_TYPE']).withValues(alpha: 0.1),
                                         borderRadius: BorderRadius.circular(6),
                                       ),
                                       child: Text(
@@ -437,7 +437,7 @@ class _ManageUsersPageState extends State<ManageUsersPage> {
     switch (userType.toLowerCase()) {
       case 'admin':
         return Colors.red;
-      case 'deliver':
+      case 'employee':
         return Colors.blue;
       case 'customer':
       default:

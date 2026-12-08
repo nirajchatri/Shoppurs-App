@@ -21,7 +21,7 @@ class _AddAddressPageState extends State<AddAddressPage> {
   final _pincodeController = TextEditingController();
   final _landmarkController = TextEditingController();
   
-  String _selectedType = 'Home'; // Fixed to Home
+  final String _selectedType = 'Home'; // Fixed to Home
   bool _isDefault = false;
   bool _isLoading = false;
   String? _error;
@@ -31,7 +31,6 @@ class _AddAddressPageState extends State<AddAddressPage> {
   LatLng _currentPosition = const LatLng(0, 0);
   bool _isMapLoading = true;
   Set<Marker> _markers = {};
-  bool _isLocationPermissionGranted = false;
 
   @override
   void initState() {
@@ -83,9 +82,6 @@ class _AddAddressPageState extends State<AddAddressPage> {
       return;
     }
 
-    setState(() {
-      _isLocationPermissionGranted = true;
-    });
     _getCurrentLocation();
   }
 
@@ -142,7 +138,7 @@ class _AddAddressPageState extends State<AddAddressPage> {
         });
       }
     } catch (e) {
-      print('Error getting address: $e');
+      debugPrint('Error getting address: $e');
     }
   }
 
@@ -177,7 +173,7 @@ class _AddAddressPageState extends State<AddAddressPage> {
         }
       }
     } catch (e) {
-      print('Error getting coordinates from address: $e');
+      debugPrint('Error getting coordinates from address: $e');
       // Don't show error to user as this is automatic geocoding
     }
   }
@@ -263,7 +259,7 @@ class _AddAddressPageState extends State<AddAddressPage> {
                 borderRadius: BorderRadius.circular(12),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.1),
+                    color: Colors.black.withValues(alpha: 0.1),
                     blurRadius: 8,
                     offset: const Offset(0, 2),
                   ),
@@ -286,7 +282,7 @@ class _AddAddressPageState extends State<AddAddressPage> {
                         myLocationButtonEnabled: true,
                         zoomControlsEnabled: true,
                         mapToolbarEnabled: false,
-                        gestureRecognizers: {},
+                        gestureRecognizers: const {},
                         onTap: (position) {
                           setState(() {
                             _currentPosition = position;

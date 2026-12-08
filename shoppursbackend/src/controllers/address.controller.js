@@ -183,45 +183,40 @@ const getDefaultAddress = async (req, res) => {
 };
 
 const setDefaultAddress = async (req, res) => {
+  const connection = await db.promise().getConnection();
   try {
     const userId = req.user.userId;
     const { addressId } = req.params;
 
-    // Start transaction
-    await db.promise().query('START TRANSACTION');
+    await connection.beginTransaction();
 
     try {
-      // First, verify that the address exists and belongs to the user
-      const [existingAddress] = await db.promise().query(
-        'SELECT ADDRESS_ID FROM customer_address WHERE ADDRESS_ID = ? AND USER_ID = ? AND DEL_STATUS != "Y"',
+      const [existingAddress] = await connection.query(
+        'SELECT ADDRESS_ID FROM customer_address WHERE ADDRESS_ID = ? AND USER_ID = ? AND (DEL_STATUS IS NULL OR DEL_STATUS != "Y")',
         [addressId, userId]
       );
 
       if (existingAddress.length === 0) {
-        await db.promise().query('ROLLBACK');
+        await connection.rollback();
         return res.status(404).json({
           success: false,
           message: 'Address not found or does not belong to you'
         });
       }
 
-      // Set all user's addresses to non-default (IS_DEFAULT = 0)
-      await db.promise().query(
+      await connection.query(
         'UPDATE customer_address SET IS_DEFAULT = 0, UPDATED_DATE = NOW() WHERE USER_ID = ?',
         [userId]
       );
 
-      // Set the specified address as default (IS_DEFAULT = 1)
-      await db.promise().query(
+      await connection.query(
         'UPDATE customer_address SET IS_DEFAULT = 1, UPDATED_DATE = NOW() WHERE ADDRESS_ID = ? AND USER_ID = ?',
         [addressId, userId]
       );
 
-      // Commit transaction
-      await db.promise().query('COMMIT');
+      await connection.commit();
 
-      // Fetch the updated default address to return in response
-      const [updatedAddress] = await db.promise().query(
+      const [updatedAddress] = await connection.query(
         'SELECT * FROM customer_address WHERE ADDRESS_ID = ? AND USER_ID = ?',
         [addressId, userId]
       );
@@ -231,19 +226,21 @@ const setDefaultAddress = async (req, res) => {
         message: 'Default address updated successfully',
         data: updatedAddress[0]
       });
-
     } catch (error) {
-      await db.promise().query('ROLLBACK');
+      await connection.rollback();
       throw error;
     }
-
   } catch (error) {
     console.error('Error setting default address:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Error setting default address',
-      error: error.message
-    });
+    if (!res.headersSent) {
+      res.status(500).json({
+        success: false,
+        message: 'Error setting default address',
+        error: error.message
+      });
+    }
+  } finally {
+    connection.release();
   }
 };
 
