@@ -1,5 +1,5 @@
 const { pool: db } = require('../config/database');
-const { publicMediaUrl } = require('../utils/helpers');
+const { publicMediaUrl, ensureAppSettingsStoreColumns } = require('../utils/helpers');
 
 const withImageUrl = (row, folder, keys) => {
   const raw = keys.map((key) => row[key]).find((value) => value);
@@ -124,6 +124,7 @@ const getAppBankDetails = async (req, res) => {
 
 const getStoreDetails = async (req, res) => {
   try {
+    await ensureAppSettingsStoreColumns(db);
     const [settings] = await db.promise().query(`
       SELECT
         app_name,
@@ -137,8 +138,8 @@ const getStoreDetails = async (req, res) => {
       FROM app_settings
       LIMIT 1
     `);
-
     const row = settings[0] || {};
+
     res.json({
       success: true,
       data: {

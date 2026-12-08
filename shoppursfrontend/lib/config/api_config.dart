@@ -5,7 +5,7 @@ class ApiConfig {
   // =============================================================================
   // Change this to switch between environments
   // Play Store / production builds must use the live API host.
-  static const Environment _currentEnvironment = Environment.local;
+  static const Environment _currentEnvironment = Environment.production;
   
   // Environment-specific URLs
   static const Map<Environment, String> _baseUrls = {

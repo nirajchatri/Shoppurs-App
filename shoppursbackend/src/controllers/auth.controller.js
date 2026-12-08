@@ -156,11 +156,24 @@ const login = async (req, res) => {
   try {
     const { phone, password } = req.body;
 
-    // Find user
-    const [users] = await db.promise().query(
-      'SELECT * FROM user_info WHERE MOBILE = ?' ,
-      [phone]
-    );
+    // Find user. Prefer non-deleted accounts when IS_DELETE exists.
+    let users;
+    try {
+      const [rows] = await db.promise().query(
+        'SELECT * FROM user_info WHERE MOBILE = ? AND IFNULL(IS_DELETE, 0) = 0',
+        [phone]
+      );
+      users = rows;
+    } catch (columnError) {
+      if (!(columnError && (columnError.code === 'ER_BAD_FIELD_ERROR' || columnError.errno === 1054))) {
+        throw columnError;
+      }
+      const [rows] = await db.promise().query(
+        'SELECT * FROM user_info WHERE MOBILE = ?',
+        [phone]
+      );
+      users = rows;
+    }
 
     if (users.length === 0) {
       return res.status(401).json({

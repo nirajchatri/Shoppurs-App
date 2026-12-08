@@ -156,6 +156,8 @@ async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
     filterParams
   );
 
+  // Recent delivered orders should not be limited by the analytics period filter
+  // (e.g. "daily" = today only), otherwise the list is often empty.
   const [recentOrders] = await db.promise().query(
     `SELECT 
       co.CO_ID as ORDER_ID,
@@ -170,11 +172,10 @@ async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
     FROM cust_order co
     ${ORDER_DETAILS_TOTALS_JOIN}
     WHERE co.CO_CUST_MOBILE = ?
-      AND LOWER(co.CO_STATUS) = 'delivered'
-      ${dateClause}
+      AND LOWER(TRIM(co.CO_STATUS)) IN ('delivered', 'completed')
     ORDER BY co.CREATED_DATE DESC
     LIMIT 6`,
-    filterParams
+    [retailerMobile]
   );
 
   const round2 = (value) => Math.round((parseFloat(value) || 0) * 100) / 100;

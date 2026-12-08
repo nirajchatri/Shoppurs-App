@@ -61,7 +61,19 @@ class StoreCatalogService {
 
       final streamedResponse = await request.send();
       final response = await http.Response.fromStream(streamedResponse);
-      final data = jsonDecode(response.body);
+      Map<String, dynamic> data;
+      try {
+        data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+      } catch (_) {
+        debugPrint(
+          'Store catalog save non-JSON (${response.statusCode}): ${response.body}',
+        );
+        return {
+          'success': false,
+          'message':
+              'Unable to save changes (server ${response.statusCode}). Please try again.',
+        };
+      }
 
       if ((response.statusCode == 200 || response.statusCode == 201) &&
           data['success'] == true) {
@@ -283,7 +295,16 @@ class StoreCatalogService {
           'deliveringTime': deliveringTime,
         }),
       );
-      final data = jsonDecode(response.body);
+      Map<String, dynamic> data;
+      try {
+        data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+      } catch (_) {
+        debugPrint('Update store details non-JSON response (${response.statusCode}): ${response.body}');
+        return {
+          'success': false,
+          'message': 'Unable to update store details (server ${response.statusCode}). Please try again.',
+        };
+      }
       if (response.statusCode == 200 && data['success'] == true) {
         return {
           'success': true,

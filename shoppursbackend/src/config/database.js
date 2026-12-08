@@ -17,9 +17,9 @@ require('dotenv').config();
 //   reconnect: true
 // });
 const pool = mysql.createPool({
-  host: '127.0.0.1',
-  user: 'root',
-  password: 'defaultpassword',
+  host: '172.31.11.102',
+  user: 'shoppurs',
+  password: 'Tr@n$Form$34762186627#',
   database: 'shoppurs',
   port: 3306,
   connectionLimit: 5,
@@ -28,7 +28,8 @@ const pool = mysql.createPool({
   idleTimeout: 60000,
   ssl: false,
   charset: 'utf8mb4',
-  reconnect: true
+  reconnect: true,
+  dateStrings: ['DATE', 'DATETIME']
 });
 
 // const pool = mysql.createPool({

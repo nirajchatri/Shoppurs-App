@@ -116,7 +116,7 @@ class _ProfilePageState extends State<ProfilePage> {
       ),
     );
 
-    if (shouldDelete != true) return;
+    if (shouldDelete != true || !mounted) return;
 
     showDialog(
       context: context,
@@ -127,6 +127,7 @@ class _ProfilePageState extends State<ProfilePage> {
     try {
       final token = await _authService.getToken();
       final phone = _user!.mobile.toString();
+      if (!mounted) return;
       final result = await HttpClient.post(
         '/api/auth/delete-account',
         body: {'phone': phone},

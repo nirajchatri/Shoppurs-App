@@ -101,9 +101,10 @@ class _AdvertisementManagementPageState extends State<AdvertisementManagementPag
       showNameField: false,
       initialImageUrl: _adImage(ad),
       initialIsShow: _adIsShow(ad),
-      requireImage: true,
+      // Keep existing image if user only changes visibility.
+      requireImage: false,
     );
-    if (form == null || form.imageFile == null) return;
+    if (form == null) return;
 
     setState(() => _isSaving = true);
     final result = await _catalogService.updateAdvertisement(

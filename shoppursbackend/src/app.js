@@ -95,7 +95,7 @@ app.get('/health', (req, res) => {
 app.get('/', (req, res) => {
   res.json({
     success: true,
-    message: 'Welcome to ShoppursShop API',
+    message: 'Welcome to Shoppurs API',
     version: '1.0.0'
   });
 });

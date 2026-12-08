@@ -1,4 +1,5 @@
 const { pool: db } = require('../config/database');
+const { ensureAppSettingsStoreColumns } = require('../utils/helpers');
 const bcrypt = require('bcryptjs');
 const path = require('path');
 const QRCode = require('qrcode');
@@ -4036,6 +4037,8 @@ const updateStoreDetails = async (req, res) => {
       });
     }
 
+    await ensureAppSettingsStoreColumns(db);
+
     const [existing] = await db.promise().query('SELECT id FROM app_settings LIMIT 1');
     if (existing.length === 0) {
       return res.status(404).json({
@@ -4091,6 +4094,8 @@ const updateStoreVisibility = async (req, res) => {
       show_store_advertisement: toFlag(req.body.show_store_advertisement ?? req.body.showStoreAdvertisement),
       show_store_details: toFlag(req.body.show_store_details ?? req.body.showStoreDetails),
     };
+
+    await ensureAppSettingsStoreColumns(db);
 
     const [existing] = await db.promise().query('SELECT id FROM app_settings LIMIT 1');
     if (existing.length === 0) {

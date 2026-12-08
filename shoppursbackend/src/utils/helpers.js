@@ -230,12 +230,40 @@ function sanitizeOrderNumber(coNo) {
   return String(coNo || '').replace(/^EMP-/i, '');
 }
 
+/**
+ * Ensure store-details columns exist on app_settings.
+ * Older production DBs may only have the original settings fields.
+ */
+async function ensureAppSettingsStoreColumns(db) {
+  const columns = [
+    ['store_tagline', 'VARCHAR(255) NULL'],
+    ['delivering_time', 'VARCHAR(64) NULL'],
+    ['show_store_category', 'TINYINT(1) NOT NULL DEFAULT 1'],
+    ['show_store_subcategory', 'TINYINT(1) NOT NULL DEFAULT 1'],
+    ['show_store_brands', 'TINYINT(1) NOT NULL DEFAULT 1'],
+    ['show_store_advertisement', 'TINYINT(1) NOT NULL DEFAULT 1'],
+    ['show_store_details', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ];
+
+  for (const [name, definition] of columns) {
+    try {
+      await db.promise().query(`ALTER TABLE app_settings ADD COLUMN ${name} ${definition}`);
+    } catch (error) {
+      if (error && (error.errno === 1060 || error.code === 'ER_DUP_FIELDNAME')) {
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 module.exports = {
   todayLocalDate,
   publicMediaUrl,
   isOnlinePayment,
   jwtSecret,
   sanitizeOrderNumber,
+  ensureAppSettingsStoreColumns,
   decrementProductStock,
   restoreProductStock,
   cartLineTotal,
