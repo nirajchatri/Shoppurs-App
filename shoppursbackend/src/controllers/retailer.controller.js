@@ -18,13 +18,22 @@ const withRetailerMedia = (retailer) => {
   };
 };
 
+function normalizeMobile(value) {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+// Match retailer mobile against order customer mobile even if formatting differs.
+const MOBILE_MATCH_SQL = `RIGHT(REPLACE(REPLACE(REPLACE(CAST(co.CO_CUST_MOBILE AS CHAR), '+', ''), ' ', ''), '-', ''), 10) = ?`;
+
 async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
-  const period = String(options.period || 'daily').toLowerCase();
+  const period = String(options.period || 'all').toLowerCase();
   const startDate = options.startDate;
   const endDate = options.endDate;
+  const mobileKey = normalizeMobile(retailerMobile) || String(retailerMobile ?? '');
 
   let dateClause = '';
-  const filterParams = [retailerMobile];
+  const filterParams = [mobileKey];
 
   if (period === 'daily') {
     dateClause = 'AND DATE(co.CREATED_DATE) = CURDATE()';
@@ -48,6 +57,7 @@ async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
     dateClause = 'AND DATE(co.CREATED_DATE) BETWEEN ? AND ?';
     filterParams.push(startDate, endDate);
   }
+  // period === 'all' (default): no date filter
 
   const [totalSales] = await db.promise().query(
     `SELECT 
@@ -57,7 +67,7 @@ async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
       COALESCE(AVG(cod.calculated_total), 0) as average_order_value
     FROM cust_order co
     ${ORDER_DETAILS_TOTALS_JOIN}
-    WHERE co.CO_CUST_MOBILE = ?
+    WHERE ${MOBILE_MATCH_SQL}
       AND co.CO_STATUS != 'cancelled'
       ${dateClause}`,
     filterParams
@@ -76,12 +86,30 @@ async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
         COALESCE(SUM(cod.total_quantity), 0) as items_sold
       FROM cust_order co
       ${ORDER_DETAILS_TOTALS_JOIN}
-      WHERE co.CO_CUST_MOBILE = ?
+      WHERE ${MOBILE_MATCH_SQL}
         AND co.CO_STATUS != 'cancelled'
         AND YEAR(co.CREATED_DATE) = YEAR(CURDATE())
       GROUP BY DATE_FORMAT(co.CREATED_DATE, '%Y-%m')
       ORDER BY label ASC`,
-      [retailerMobile]
+      [mobileKey]
+    );
+    chartRows = rows;
+  } else if (period === 'all') {
+    chartMode = 'monthly';
+    const [rows] = await db.promise().query(
+      `SELECT 
+        DATE_FORMAT(co.CREATED_DATE, '%Y-%m') as label,
+        COUNT(*) as orders_count,
+        COALESCE(SUM(cod.calculated_total), 0) as sales_amount,
+        COALESCE(SUM(cod.total_quantity), 0) as items_sold
+      FROM cust_order co
+      ${ORDER_DETAILS_TOTALS_JOIN}
+      WHERE ${MOBILE_MATCH_SQL}
+        AND co.CO_STATUS != 'cancelled'
+        AND co.CREATED_DATE >= DATE_SUB(CURDATE(), INTERVAL 11 MONTH)
+      GROUP BY DATE_FORMAT(co.CREATED_DATE, '%Y-%m')
+      ORDER BY label ASC`,
+      [mobileKey]
     );
     chartRows = rows;
   } else if (period === 'monthly') {
@@ -93,13 +121,13 @@ async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
         COALESCE(SUM(cod.total_quantity), 0) as items_sold
       FROM cust_order co
       ${ORDER_DETAILS_TOTALS_JOIN}
-      WHERE co.CO_CUST_MOBILE = ?
+      WHERE ${MOBILE_MATCH_SQL}
         AND co.CO_STATUS != 'cancelled'
         AND YEAR(co.CREATED_DATE) = YEAR(CURDATE())
         AND MONTH(co.CREATED_DATE) = MONTH(CURDATE())
       GROUP BY DATE(co.CREATED_DATE)
       ORDER BY label ASC`,
-      [retailerMobile]
+      [mobileKey]
     );
     chartRows = rows;
   } else if (period === 'range') {
@@ -111,12 +139,12 @@ async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
         COALESCE(SUM(cod.total_quantity), 0) as items_sold
       FROM cust_order co
       ${ORDER_DETAILS_TOTALS_JOIN}
-      WHERE co.CO_CUST_MOBILE = ?
+      WHERE ${MOBILE_MATCH_SQL}
         AND co.CO_STATUS != 'cancelled'
         AND DATE(co.CREATED_DATE) BETWEEN ? AND ?
       GROUP BY DATE(co.CREATED_DATE)
       ORDER BY label ASC`,
-      [retailerMobile, startDate, endDate]
+      [mobileKey, startDate, endDate]
     );
     chartRows = rows;
   } else {
@@ -129,12 +157,12 @@ async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
         COALESCE(SUM(cod.total_quantity), 0) as items_sold
       FROM cust_order co
       ${ORDER_DETAILS_TOTALS_JOIN}
-      WHERE co.CO_CUST_MOBILE = ?
+      WHERE ${MOBILE_MATCH_SQL}
         AND co.CO_STATUS != 'cancelled'
         AND DATE(co.CREATED_DATE) >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)
       GROUP BY DATE(co.CREATED_DATE)
       ORDER BY label ASC`,
-      [retailerMobile]
+      [mobileKey]
     );
     chartRows = rows;
   }
@@ -147,7 +175,7 @@ async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
       COUNT(DISTINCT co.CO_ID) as order_count
     FROM cust_order co
     JOIN cust_order_details cod ON co.CO_ID = cod.COD_CO_ID
-    WHERE co.CO_CUST_MOBILE = ?
+    WHERE ${MOBILE_MATCH_SQL}
       AND co.CO_STATUS != 'cancelled'
       ${dateClause}
     GROUP BY cod.PROD_ID, cod.PROD_NAME
@@ -171,11 +199,11 @@ async function getRetailerSalesAnalytics(retailerMobile, options = {}) {
       co.CO_PAYMENT_MODE as PAYMENT_METHOD
     FROM cust_order co
     ${ORDER_DETAILS_TOTALS_JOIN}
-    WHERE co.CO_CUST_MOBILE = ?
+    WHERE ${MOBILE_MATCH_SQL}
       AND LOWER(TRIM(co.CO_STATUS)) IN ('delivered', 'completed')
     ORDER BY co.CREATED_DATE DESC
     LIMIT 6`,
-    [retailerMobile]
+    [mobileKey]
   );
 
   const round2 = (value) => Math.round((parseFloat(value) || 0) * 100) / 100;
@@ -608,9 +636,9 @@ const getRetailerOrdersAdmin = async (req, res) => {
     }
 
     const retailer = retailers[0];
-    const retailerMobile = retailer.RET_MOBILE_NO;
+    const retailerMobile = normalizeMobile(retailer.RET_MOBILE_NO) || String(retailer.RET_MOBILE_NO ?? '');
 
-    const filters = ['co.CO_CUST_MOBILE = ?'];
+    const filters = [MOBILE_MATCH_SQL];
     const params = [retailerMobile];
 
     if (searchTerm) {

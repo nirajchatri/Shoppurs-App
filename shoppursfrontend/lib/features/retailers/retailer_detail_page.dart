@@ -301,45 +301,61 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
                     ),
                   ),
                                 const SizedBox(height: 16),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: _buildSummaryCard(
-                                        'Total Orders',
-                                        _retailerData!['sales_summary']['total_orders'].toString(),
-                                        Icons.shopping_bag_outlined,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: _buildSummaryCard(
-                                        'Total Sales',
-                                        _formatCurrency(parseDouble(_retailerData!['sales_summary']['total_sales_amount'])),
-                                        Icons.payments_outlined,
-                                      ),
-                                    ),
-                                  ],
+                                Builder(
+                                  builder: (context) {
+                                    final summary = Map<String, dynamic>.from(
+                                      (_retailerData?['sales_summary'] as Map?) ??
+                                          const {},
+                                    );
+                                    return Column(
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: _buildSummaryCard(
+                                                'Total Orders',
+                                                (summary['total_orders'] ?? 0).toString(),
+                                                Icons.shopping_bag_outlined,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 12),
+                                            Expanded(
+                                              child: _buildSummaryCard(
+                                                'Total Sales',
+                                                _formatCurrency(
+                                                  parseDouble(summary['total_sales_amount']),
+                                                ),
+                                                Icons.payments_outlined,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 12),
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: _buildSummaryCard(
+                                                'Items Sold',
+                                                (summary['total_items_sold'] ?? 0).toString(),
+                                                Icons.inventory_2_outlined,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 12),
+                                            Expanded(
+                                              child: _buildSummaryCard(
+                                                'Avg. Order Value',
+                                                _formatCurrency(
+                                                  parseDouble(summary['average_order_value']),
+                                                ),
+                                                Icons.analytics_outlined,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    );
+                                  },
                                 ),
-                                const SizedBox(height: 12),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: _buildSummaryCard(
-                                        'Items Sold',
-                                        _retailerData!['sales_summary']['total_items_sold'].toString(),
-                                        Icons.inventory_2_outlined,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: _buildSummaryCard(
-                                        'Avg. Order Value',
-                                        _formatCurrency(parseDouble(_retailerData!['sales_summary']['average_order_value'])),
-                                        Icons.analytics_outlined,
-                    ),
-                  ),
-                ],
-              ),
                               ],
                             ),
                           ),
