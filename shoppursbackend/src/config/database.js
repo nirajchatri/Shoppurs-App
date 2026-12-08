@@ -32,7 +32,7 @@ require('dotenv').config();
 // });
 
 const pool = mysql.createPool({
-  host: '13.232.194.245',
+  host: '172.31.11.102',
   user: 'shoppurs',
   password: 'Tr@n$Form$34762186627#',
   database: 'shoppurs',
