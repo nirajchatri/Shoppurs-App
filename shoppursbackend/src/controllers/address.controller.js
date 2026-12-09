@@ -182,6 +182,49 @@ const getDefaultAddress = async (req, res) => {
   }
 };
 
+const deleteAddress = async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const addressId = req.params.addressId || req.body?.addressId;
+
+    if (!addressId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Address ID is required'
+      });
+    }
+
+    const [existingAddress] = await db.promise().query(
+      'SELECT ADDRESS_ID FROM customer_address WHERE ADDRESS_ID = ? AND USER_ID = ? AND (DEL_STATUS IS NULL OR DEL_STATUS != "Y")',
+      [addressId, userId]
+    );
+
+    if (existingAddress.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Address not found'
+      });
+    }
+
+    await db.promise().query(
+      'UPDATE customer_address SET DEL_STATUS = "Y", IS_DEFAULT = 0, UPDATED_DATE = NOW() WHERE ADDRESS_ID = ? AND USER_ID = ?',
+      [addressId, userId]
+    );
+
+    res.json({
+      success: true,
+      message: 'Address deleted successfully'
+    });
+  } catch (error) {
+    console.error('Error deleting address:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error deleting address',
+      error: error.message
+    });
+  }
+};
+
 const setDefaultAddress = async (req, res) => {
   try {
     const userId = req.user.userId;
@@ -251,6 +294,7 @@ module.exports = {
   getAddressList,
   addAddress,
   editAddress,
+  deleteAddress,
   getDefaultAddress,
   setDefaultAddress
 }; 
